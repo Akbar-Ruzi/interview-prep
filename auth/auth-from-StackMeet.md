@@ -15,8 +15,9 @@
   5. Authentication vs authorization (401 vs 403)
   6. Mass assignment: never trust the request body
   7. The sign-in form: `useAuthForm`, `signIn` and what happens after
+  8. `proxy.ts`: checking sign-in before a page runs
 - [Project decisions](#project-decisions)
-  8. Guest bookings: an unverified email doesn't prove ownership
+  9. Guest bookings: an unverified email doesn't prove ownership
 
 ---
 
@@ -419,11 +420,11 @@ if (result.error) {
 
 The message is the same whether the email or the password was wrong, so the form doesn't reveal which emails have accounts.
 
-**After signing in.** `router.push` goes to the home page. `router.refresh` asks the server to render again, because the navbar lives in the layout, and a layout isn't re-rendered on a normal client navigation. Without a refresh it could keep showing "Sign in".
+**After signing in.** `router.push` goes to `nextPath`, which is the home page unless the URL says otherwise. `router.refresh` asks the server to render again, because the navbar lives in the layout, and a layout isn't re-rendered on a normal client navigation. Without a refresh it could keep showing "Sign in".
 
 ```ts
 toast.success("Welcome back!", { id: toastId });
-router.push("/");
+router.push(nextPath); // "/" unless the URL says otherwise (section 8)
 router.refresh();
 ```
 
@@ -551,6 +552,103 @@ It's written for developers and can reveal internal details. Log it, and show a 
 
 **Interview Q:** *Is `disabled={isSubmitting}` enough to prevent duplicate submissions?*
 
+### 8. `proxy.ts`: checking sign-in before a page runs
+
+**The main idea.** `proxy.ts` is a checkpoint that runs before the page. For each matching request it decides one thing: let it continue, or send the visitor somewhere else. A signed-out visitor never sees the Create event form, because the page doesn't start rendering.
+
+**Nothing imports it.** Like `page.tsx` and `route.ts`, `proxy` is a special filename. Next.js finds it in the project root and runs it. Next.js 16 renamed `middleware.ts` to `proxy.ts`.
+
+```text
+Browser requests /my-events?tab=booked
+  → proxy.ts runs first
+       signed in?   → continue to the page
+       signed out?  → redirect to /auth/sign-in?next=/my-events?tab=booked
+```
+
+**The check.** `auth(...)` wraps my function and adds the session as `req.auth`, which is empty when nobody is signed in. `NextResponse.next()` lets the request carry on.
+
+```ts
+// proxy.ts
+export default auth((req) => {
+  if (req.auth) return NextResponse.next();
+
+  const { pathname, search } = req.nextUrl;
+  const signIn = new URL("/auth/sign-in", req.url);
+  if (pathname === "/events/create") signIn.searchParams.set("reason", "create");
+  signIn.searchParams.set("next", `${pathname}${search}`);
+
+  return NextResponse.redirect(signIn);
+});
+```
+
+**Building the redirect.** `NextResponse.redirect` needs an absolute URL. `new URL(path, req.url)` takes the site's address from the current request, so the same code works on localhost and in production. `next` is the page the visitor asked for, including its query string, so `/my-events?tab=booked` comes back to the Booked tab. `searchParams.set` encodes it, so the `?` and `=` inside it don't break the sign-in URL. `reason=create` is only added for Create event, where the sign-in page shows a notice.
+
+**One function for every protected page.** The first version hard-coded `next=/events/create`. When a second page needed protecting, building `next` from `req.nextUrl` meant only the `matcher` had to change.
+
+**Choosing which URLs it runs on.** Only paths in the `matcher` go through the proxy, so the rest of the site isn't slowed down and visitors can browse freely. A pattern like `/dashboard/:path*` would include nested routes.
+
+```ts
+export const config = {
+  matcher: ["/events/create", "/my-events"],
+};
+```
+
+**What would happen without it.** The data would still be safe, because the API and the data layer check the session themselves. The visitor's experience is what breaks:
+
+| Without the proxy | What happens |
+|---|---|
+| No check at all | A signed-out visitor sees Create event, fills in all three steps, and only gets a 401 when they click Publish. |
+| Check in each page instead (`auth()` then `redirect()`) | It works, but the page has already started rendering. With streaming, the header may already be sent, so Next.js redirects in the browser instead of with a 307. Every protected page also needs its own copy of the check, and a new page is easy to forget. |
+
+My events still keeps a check in the page as a backup, for a session that ends between the proxy and the page. The proxy is the main gate.
+
+```tsx
+// components/my-events/MyEventsContent.tsx
+const userId = session?.user?.id;
+if (!userId) redirect(`/auth/sign-in?next=${encodeURIComponent(`/my-events?tab=${tab}`)}`);
+```
+
+**The proxy isn't the security boundary.** It only guards navigation to that page. Anyone can still send a request straight to `POST /api/events`, so the API checks the session itself and returns a 401. Each layer does a different job:
+
+| Layer | Job |
+|---|---|
+| `proxy.ts` | Good experience: send signed-out visitors to sign in early |
+| API route or Server Action | Real protection: check the session before changing data |
+
+**Coming back after sign-in, safely.** The redirect only sets `next`. The sign-in code has to read it and go there. It comes from the URL, so a crafted link like `/auth/sign-in?next=https://evil.example` could send someone to another site right after they sign in. That's an open redirect. Parsing it with `new URL` and comparing the origin catches disguised forms such as `//evil.example` and `/\evil.example`, which a simple `startsWith("/")` check would let through.
+
+```ts
+// lib/url/auth-query.ts
+const SITE_BASE = "http://stackmeet.local";
+
+export const parseNextPath = (params: AuthSearchParams): string => {
+  try {
+    const url = new URL(firstParam(params.next) ?? "/", SITE_BASE);
+    return url.origin === SITE_BASE ? `${url.pathname}${url.search}${url.hash}` : "/";
+  } catch {
+    return "/";
+  }
+};
+```
+
+**A real problem I hit: it worked in dev but not in a Windows production build.** The redirect worked under `npm run dev`, and `npm run build` passed, yet the built app ignored the proxy. Next 16.0.0's build looks for the file with a path check for `/`, while Windows paths use `\`, so it compiled the proxy but never registered it. A passing build doesn't prove a feature runs, so test the built app too. The API check above meant no data was exposed in the meantime.
+
+**Interview Q:** *What is `proxy.ts` (formerly middleware) used for?* Running code before a route is handled, to redirect, rewrite or change the request or response. Common uses are redirecting signed-out visitors, and locale or A/B routing.
+
+**Interview Q:** *Why do you need `proxy.ts`? What would happen without it?* It turns signed-out visitors away before the page renders, with one real 307 redirect, and protects every listed page in one place. Without it, a signed-out visitor could open a protected page and only fail when they submit. Or every page would need its own check, which runs after rendering has started, and a new page is easy to forget. The data stays safe either way, as long as the API checks the session.
+
+**Interview Q:** *Why put the original query string in `next`?* So the visitor comes back to exactly where they were going, such as a specific tab. Set it with `searchParams.set` so it's encoded, and validate it on the sign-in page to prevent an open redirect.
+
+**Interview Q:** *Is protecting a page in the proxy enough?* No. It only covers requests that match it, and API routes can be called directly. Check authentication and permissions close to the data as well.
+
+**Interview Q:** *What does `matcher` do?* It limits which paths run the proxy. Without it, the proxy runs on every request.
+
+**Interview Q:** *What's the difference between `NextResponse.next()` and `NextResponse.redirect()`?* `next()` continues to the requested route. `redirect()` sends a response telling the browser to go to a different URL.
+
+**Interview Q:** *What is an open redirect, and how do you prevent it?* The app redirects to an address taken from user input, so an attacker can make a trusted link lead to their own site, often for phishing. Only allow paths on your own site, and validate with a real URL parser.
+
+**Interview Q:** *Why does `new URL()` need a second argument here?* The first argument is a relative path, and a URL object needs a full address. The second argument supplies the base to resolve it against.
+
 It's a good interface guard, but it doesn't protect the server. Duplicates can still arrive from other sources, so uniqueness has to be enforced there too, such as with a unique index.
 
 ---
@@ -559,7 +657,7 @@ It's a good interface guard, but it doesn't protect the server. Duplicates can s
 
 These came from questions I asked while building StackMeet.
 
-### 8. Guest bookings: an unverified email doesn't prove ownership
+### 9. Guest bookings: an unverified email doesn't prove ownership
 
 Guests can book with only a name and email, so `userId` is optional.
 

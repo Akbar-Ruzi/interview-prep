@@ -13,6 +13,7 @@ Personal interview prep notes: key concepts in TypeScript, React, Next.js, Pytho
 | AI | *Coming soon* |
 | Databases | [MongoDB and Mongoose (StackMeet)](databases/mongodb-mongoose-from-StackMeet.md) |
 | Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/telemetry-design-from-HealthCore-Telemetry-Plan.md) |
+| Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/issues-from-StackMeet.md) |
 
 ## Format
 

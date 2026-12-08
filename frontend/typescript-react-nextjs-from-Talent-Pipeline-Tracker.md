@@ -683,9 +683,12 @@ Use an ignore flag in the cleanup, an `AbortController`, or a data library (TanS
 
 | | `useState` | `useRef` |
 |---|---|---|
-| Changing it re-renders | Yes | No |
+| Stores a value | Yes | Yes |
+| The value can change | Yes, through the setter | Yes, by assigning to `.current` |
+| Kept between renders | Yes | Yes |
+| Changing it re-renders | Yes, if the new value is different | No |
 | Updates | On the next render | Immediately (`.current`) |
-| Use for | What the UI shows | DOM nodes, timers, flags, previous values |
+| Use for | What the UI shows | DOM nodes, timers, flags, timestamps, previous values |
 
 ```ts
 // hooks/useCandidateFeed.ts
@@ -700,6 +703,61 @@ const loadMoreAreaRef = useRef<HTMLDivElement>(null);
 **Interview Q:** *Why would a state flag fail as a "busy" lock?*
 
 State only changes on the next render, so two calls in the same tick both see `false`.
+
+**How to choose.** Ask whether the screen depends on the value. If changing it should update the UI, use `useState`. If you only need to remember something between renders, use `useRef`.
+
+A ref's value changes in memory, but React isn't told about it, so the screen stays the same. This counter shows the difference. It's a general example, and it reads the ref during render only to make the point. Real code shouldn't do that, because rendering must be pure (see the stale closure section below).
+
+```tsx
+// General example
+function Counter() {
+  const countRef = useRef(0);
+  const [, setTick] = useState(0);
+
+  return (
+    <>
+      <p>Count: {countRef.current}</p>
+      {/* the value goes up, but the text still says 0 */}
+      <button onClick={() => { countRef.current += 1; }}>Increment ref</button>
+      {/* this render reads the latest ref value, so the text catches up */}
+      <button onClick={() => setTick((tick) => tick + 1)}>Re-render</button>
+    </>
+  );
+}
+```
+
+In StackMeet, the create event form records when the user reached the last step, to ignore the second click of a double-click. Only an event handler reads that time and nothing on screen shows it, so it's a ref. As state, it would cause a pointless re-render.
+
+```ts
+// StackMeet: hooks/useCreateEventForm.ts
+const reachedLastStepAt = useRef(0);
+
+reachedLastStepAt.current = Date.now();   // no re-render
+```
+
+**Interview Q:** *Does changing `ref.current` update the screen?*
+
+No. The value changes straight away, but React doesn't re-render because of it, so the UI keeps showing the old value until something else causes a render.
+
+**Interview Q:** *A ref goes from 0 to 5, then a state update causes a render. What does `{ref.current}` show?*
+
+5. The ref kept its value in memory, and the new render reads the latest value.
+
+**Interview Q:** *Does `useRef` stop a component from re-rendering?*
+
+No. It only means that changing the ref doesn't cause a render. State, prop or parent changes still re-render the component as usual.
+
+**Interview Q:** *After `setCount(1)`, what does `count` hold on the next line? How is a ref different?*
+
+`count` still holds the old value, because that render's variable doesn't change, and the new value arrives on the next render. After `ref.current = 1`, reading `ref.current` gives 1 immediately.
+
+**Interview Q:** *Why not use a plain `let` variable instead of a ref?*
+
+A local variable is created again on every render, so its value is lost. A module-level variable survives, but every instance of the component shares it. A ref survives renders and belongs to one component instance.
+
+**Interview Q:** *When does a ref's value reset?*
+
+When the component unmounts. A new instance starts again from the initial value, the same as state.
 
 ### 23. Adjusting state during render (instead of an effect)
 

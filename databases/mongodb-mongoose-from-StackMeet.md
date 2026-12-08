@@ -21,8 +21,10 @@
   11. `createBooking`: where the data actually gets saved
   12. Building a query from optional filters: `$and`, `$or`, `$ne`, `$in`
   13. From query to page data: lazy queries, `limit` and plain ids
+  14. `countDocuments`: counting without loading the documents
+  15. `distinct`, `$ne`, `$in` and `$gte`: counting the upcoming events one email has booked
 - [Project decisions](#project-decisions)
-  14. Protecting a free database: why one limit isn't enough
+  16. Protecting a free database: why one limit isn't enough
 
 ---
 
@@ -418,44 +420,111 @@ MongoDB's duplicate key error, returned when a write violates a unique index. Ca
 
 ### 8. Atomic updates: enforcing a limit under parallel requests
 
-My limit on events per user has the same race, and a unique index can't express "at most N".
+Regular users can create at most 3 events; admins have no limit. A unique index can't express "at most N", so the limit needs another approach.
+
+**The race.** My first version counted, then created. Those are two separate operations, so parallel requests could all pass the check:
 
 ```ts
-// app/api/events/route.ts: parallel requests can all pass this check
+// app/api/events/route.ts (old): a user with 2 events sends 3 requests at once.
+// All 3 count 2, all 3 pass, and the user ends up with 5 events.
 const existingCount = await Event.countDocuments({ createdBy: userId });
-if (existingCount >= 2) {
-  return NextResponse.json({ message: 'You have reached the maximum limit of 2 events.' }, { status: 403 });
+if (existingCount >= 3) {
+  return NextResponse.json({ message: 'You have reached the maximum limit of 3 events.' }, { status: 403 });
 }
-// ...later: await Event.create(eventPayload);
+await Event.create(eventPayload);
 ```
 
-**Planned fix:** put the check and the increment in one operation.
-
-**Claim a slot.** MongoDB writes to a single document are atomic, so parallel requests can't both pass the `$lt` check for the last slot.
+**The fix: a counter changed by one conditional update.** Each user has an `eventCount` (schema default `0`). Creating an event first claims a "slot", meaning one of the user's 3 allowed events:
 
 ```ts
-const user = await User.findOneAndUpdate(
-  { _id: userId, eventCount: { $lt: MAX_EVENTS } }, // only matches if under the limit
-  { $inc: { eventCount: 1 } },
-  { new: true }
-);
-if (!user) return limitReachedResponse();
+// lib/data/event-slots.ts
+import "server-only";
+import { MAX_EVENTS_PER_USER } from "@/lib/constants"; // 3
+
+// Takes one of the user's event slots. Returns false when they've reached the limit.
+// Exempt users (admins) aren't limited, but their count is still kept up to date.
+export async function claimEventSlot(userId: string, { exempt }: { exempt: boolean }): Promise<boolean> {
+  await connectDB();
+
+  const filter = exempt ? { _id: userId } : { _id: userId, eventCount: { $lt: MAX_EVENTS_PER_USER } };
+  const result = await User.updateOne(filter, { $inc: { eventCount: 1 } });
+  return result.modifiedCount === 1;
+}
+
+// Gives a slot back, after a failed create or when an event is deleted.
+export async function releaseEventSlot(userId: string): Promise<void> {
+  await connectDB();
+  await User.updateOne({ _id: userId, eventCount: { $gt: 0 } }, { $inc: { eventCount: -1 } });
+}
 ```
 
-**Create the event, and give the slot back on failure.** The counter and the event are separate writes, so a failed create has to undo the increment. A transaction is the stricter alternative.
+How it works:
+
+- **`updateOne(filter, update)`**: `filter` picks the document that qualifies, and `update` says what to change. MongoDB checks the filter and applies the update to a single document as **one atomic operation**.
+- **`$lt`** means "less than". For regular users the filter matches only while `eventCount < 3`. Admins get a filter with no limit (`exempt`), but the count still goes up.
+- **`$inc`** adds to a number: `1` to claim, `-1` to release.
+- **`modifiedCount`** says how many documents changed. `1` means the slot was claimed. `0` means nothing matched: the user is at the limit, or doesn't exist.
+- **`$gt: 0`** ("greater than") in `releaseEventSlot` stops the count from going below zero.
+- **`Promise<boolean>` vs `Promise<void>`**: claiming returns whether it worked, and releasing returns nothing useful.
+
+The check runs before the increment, so 3 events fit:
+
+| `eventCount` before | `eventCount < 3` | Result | After |
+|---|---|---|---|
+| 0 | ✅ | created | 1 |
+| 1 | ✅ | created | 2 |
+| 2 | ✅ | created | 3 |
+| 3 | ❌ | 403 | 3 |
+
+**Two requests for the last slot.** Writes to the same document are applied one after the other. Whichever goes first changes 2 → 3, and the other then finds `3 < 3` false, so its `modifiedCount` is `0`.
+
+**Claim, then create, and give the slot back on failure.** The counter and the event are separate writes, so the route has to undo the claim when the create fails:
 
 ```ts
+// app/api/events/route.ts (shortened)
+let slotUserId: string | null = null;
 try {
-  await Event.create(eventPayload);
-} catch (error) {
-  await User.updateOne({ _id: userId }, { $inc: { eventCount: -1 } }); // give the slot back
-  throw error;
+  // ...form checks first, so a bad request doesn't use up a slot
+  const hasSlot = await claimEventSlot(userId, { exempt: userRole === "admin" });
+  if (!hasSlot) {
+    return NextResponse.json({ message: `You have reached the maximum limit of ${MAX_EVENTS_PER_USER} events.` }, { status: 403 });
+  }
+  slotUserId = userId;
+
+  // ...upload the cover
+  const createdEvent = await Event.create(eventPayload);
+  return NextResponse.json({ message: "Event created successfully", event: createdEvent }, { status: 201 });
+} catch (e) {
+  if (slotUserId) await releaseEventSlot(slotUserId).catch((error) => console.error("Event slot release failed:", error));
+  // ...return 400 / 409 / 500
 }
 ```
 
-**Interview Q:** *How do you enforce a limit safely under concurrency?*
+**Deleting frees a slot, exactly once.** Two parallel deletes of the same event can both pass the permission check, so only the request that actually deleted the document releases the slot:
 
-Combine the check and the update into one atomic operation, such as a conditional `$inc`, rather than reading first and writing later.
+```ts
+// app/api/events/[slug]/route.ts
+const { deletedCount } = await Event.deleteOne({ _id: event._id });
+if (deletedCount === 1 && event.createdBy) await releaseEventSlot(event.createdBy.toString());
+```
+
+**Limits of this approach:**
+
+- **Atomic isn't transactional.** Each `updateOne` is atomic, but "claim, then create" is two operations. If the server crashes between them, the slot stays taken. A MongoDB transaction (which needs a replica set), or a job that recounts each user's events, would fix that.
+- **Existing documents need the field.** `{ eventCount: { $lt: 3 } }` doesn't match a document with no `eventCount` at all, so users created before the field existed would be blocked. They need a migration, or a fill from their real event count. A schema default only applies to new documents.
+- **The count can drift** if a slot is released twice or never released. `$gt: 0` only stops it going negative.
+
+**Interview Q:** *How do you prevent race conditions when enforcing a per-user resource limit?*
+
+Use one atomic conditional update instead of reading first and writing later. In MongoDB, `updateOne({ _id, eventCount: { $lt: 3 } }, { $inc: { eventCount: 1 } })` checks and increments in one step, so two requests can't both take the last slot. Check `modifiedCount` to see if it worked, and give the slot back if the rest of the work fails.
+
+**Interview Q:** *A user has `eventCount: 2`, and two requests call `claimEventSlot` at the same moment. What happens?*
+
+One succeeds and the other returns `false`. MongoDB applies writes to the same document one at a time, so after the first one changes 2 → 3, the second no longer matches `eventCount < 3`. Its `modifiedCount` is `0`. (Not "both succeed because they started together", and not "both fail because MongoDB rejects concurrent writes".)
+
+**Interview Q:** *What's the difference between atomicity and a transaction here?*
+
+Atomicity protects one operation on one document: the check and the `$inc` can't be interleaved with another write. A transaction groups several operations, such as claiming the slot and creating the event, so they all succeed or all fail together. This code uses atomic updates plus a manual rollback (`releaseEventSlot`) instead of a transaction.
 
 ### 9. `.lean()`
 
@@ -717,17 +786,130 @@ Props crossing from server to client must be serializable, and React rejects cla
 
 With an exclusion list, any new field is exposed by default. With an allowlist, it's hidden by default.
 
+### 14. `countDocuments`: counting without loading the documents
+
+`Model.countDocuments(filter)` returns how many documents match a filter. MongoDB does the counting and sends back one number, so no documents reach the app.
+
+My event page shows "N people have booked". This function reads that number. `eventId` arrives as a string, and Mongoose converts it to an `ObjectId` because the schema defines the field that way. It returns a `Promise<number>`, and an event with no bookings gives `0`.
+
+```ts
+// lib/data/bookings.ts
+export async function getBookingCount(eventId: string): Promise<number> {
+  await connectDB();
+  return Booking.countDocuments({ eventId });
+}
+```
+
+The filter is fast because the booking schema has an index on `eventId`, so MongoDB doesn't scan every booking.
+
+```ts
+// database/booking.model.ts
+BookingSchema.index({ eventId: 1 });
+```
+
+| Method | What it does | When to use it |
+|---|---|---|
+| `countDocuments(filter)` | Runs the filter and gives an exact count | You need an accurate count of matching documents |
+| `estimatedDocumentCount()` | Reads the size of the whole collection from its metadata | You want a fast total for a large collection, and approximate is fine |
+| `find(filter)` then `.length` | Loads every matching document, then counts them in the app | Almost never, unless you also need the documents |
+
+**Interview Q:** *Why use `countDocuments` instead of `find().length`?*
+
+`find().length` sends every matching document over the network and into memory just to read one number. `countDocuments` does the work in the database and returns only the number.
+
+**Interview Q:** *What's the difference between `countDocuments` and `estimatedDocumentCount`?*
+
+`countDocuments` accepts a filter and gives an exact count by running a query. `estimatedDocumentCount` takes no filter and reads collection metadata, so it's much faster on large collections but can only count the whole collection and may be slightly off.
+
+**Interview Q:** *How do you make `countDocuments` fast on a large collection?*
+
+Index the fields in the filter. Without an index, MongoDB has to scan the whole collection to find the matches.
+
+**Interview Q:** *Can you check a limit safely with `countDocuments` before inserting?*
+
+Not under parallel requests. Two requests can read the same count, both pass the check, and both insert. The check and the write have to be one atomic operation, as in section 8.
+
+### 15. `distinct`, `$ne`, `$in` and `$gte`: counting the upcoming events one email has booked
+
+One email can book at most 3 **different upcoming** events. Bookings live in one collection and event dates in another, so the count takes two queries: first the events this email booked, then how many of those are upcoming.
+
+```ts
+// lib/data/bookings.ts
+import { today } from "@/lib/data/events"; // today as "YYYY-MM-DD"
+
+// How many upcoming events this email has booked, not counting `exceptEventId`.
+// Past events don't count, and a canceled booking is deleted, so it no longer counts either.
+export async function countUpcomingBookingsByEmail(email: string, exceptEventId: string): Promise<number> {
+  await connectDB();
+  const eventIds = await Booking.distinct("eventId", { email, eventId: { $ne: exceptEventId } });
+  if (eventIds.length === 0) return 0;
+  return Event.countDocuments({ _id: { $in: eventIds }, date: { $gte: today() } });
+}
+```
+
+**Step 1: `Model.distinct(field, filter)`** returns the **unique values** of one field across the documents that match the filter.
+
+- `"eventId"` is the field whose values come back.
+- `{ email }` is shorthand for `{ email: email }`.
+- **`$ne`** means "not equal", so the event being booked right now is left out. If this email already booked it, the unique index on `{ eventId, email }` rejects the booking with its own message instead.
+
+If John has bookings for events A, A, B and C, and he's booking B now:
+
+```text
+John's bookings        A, A, B, C
+$ne: B                 A, A, C
+distinct("eventId")    A, C
+```
+
+**Step 2: return early.** No booked events means the answer is `0`, so the second query is skipped.
+
+**Step 3: count the upcoming ones.**
+
+- **`$in`** matches when the field's value is in the array: `_id: { $in: eventIds }` works like `eventIds.includes(event._id)`, done by the database.
+- **`$gte`** means "greater than or equal to": `date: { $gte: today() }` keeps events from today on.
+
+If today is 2026-11-12 and John booked A (2026-11-15), B (2026-11-18, the one being booked) and C (2026-11-05), the result is `1`: A counts, B is excluded by `$ne`, and C is in the past.
+
+**Why comparing date strings works.** `date` is stored as `"YYYY-MM-DD"`. In that format, alphabetical order is the same as date order, so `$gte` on strings compares dates correctly. Formats like `"11/12/2026"` would break this.
+
+**Compared with `getBookingCount`** (section 14):
+
+| | `getBookingCount` | `countUpcomingBookingsByEmail` |
+|---|---|---|
+| Collections | Booking | Booking, then Event |
+| Counts | Booking documents for one event | Distinct events for one email |
+| Leaves out | Nothing (hidden bookings still count) | The current event and past events |
+| Queries | 1 | 2 (or 1 with the early return) |
+
+**Two queries aren't one snapshot.** A booking or an event can change between `distinct` and `countDocuments`. And like any "count, then insert" check (section 8), two parallel bookings can both read 2 and both go through. For a usage limit, going 1 over is acceptable, so the code keeps the simple version.
+
+**Interview Q:** *What does `Model.distinct(field, filter)` return?*
+
+An array of the unique values of `field` among the documents matching `filter`. Duplicates are removed by the database, so an email with two bookings for the same event returns that event once.
+
+**Interview Q:** *What do `$ne`, `$in` and `$gte` do?*
+
+`$ne` matches values not equal to the given one. `$in` matches values that appear in the given array. `$gte` matches values greater than or equal to the given one.
+
+**Interview Q:** *Why can this be two queries instead of one, and what's the alternative?*
+
+The bookings and the dates are in different collections, so the code gets the event IDs from one and counts in the other. A single aggregation with `$lookup` (a join) could do it in one round trip. With at most a few IDs per email, two simple queries are easier to read and just as fast.
+
+**Interview Q:** *Can you compare dates stored as strings?*
+
+Only if the format sorts the same way as the dates, like ISO `YYYY-MM-DD`. Then `$gte`, `$lt` and sorting work on the strings directly. Otherwise, store real `Date` values.
+
 ---
 
 ## Project decisions
 
 These came from questions I asked while building StackMeet.
 
-### 14. Protecting a free database: why one limit isn't enough
+### 16. Protecting a free database: why one limit isn't enough
 
 My first idea was to limit events per user, so a public site couldn't push my free MongoDB plan over its storage limit. That alone doesn't work, because sign-up has no email verification and one person can create many accounts. The real protection is a set of limits that covers each way data can grow.
 
-| Limit (planned) | Value | What it protects against |
+| Limit | Value | What it protects against |
 |---|---|---|
 | Events per user | 3 | One account filling the site |
 | Total events | 100 | Many fake accounts, because it holds however many accounts exist |
