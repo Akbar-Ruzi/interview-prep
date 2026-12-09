@@ -10,7 +10,7 @@ Personal interview prep notes: key concepts in TypeScript, React, Next.js, Pytho
 | Backend | [Next.js API and server code (StackMeet)](backend/nextjs-api-from-StackMeet.md) |
 | Authentication | [Authentication and authorization (StackMeet)](auth/auth-from-StackMeet.md) |
 | Python | *Coming soon* |
-| AI | *Coming soon* |
+| AI | [AI agent infrastructure: memory bank, AGENTS.md, rules, skills (HealthCore AI-driven Engineering)](ai/ai-agent-infrastructure-from-HealthCore-AI-driven-Engineering.md) |
 | Databases | [MongoDB and Mongoose (StackMeet)](databases/mongodb-mongoose-from-StackMeet.md) |
 | Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/telemetry-design-from-HealthCore-Telemetry-Plan.md) |
 | Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/issues-from-StackMeet.md) |
