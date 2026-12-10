@@ -9,7 +9,7 @@
   1. What a memory bank is, and why agents need persistent context
   2. Business context vs technical context
   3. Keeping the memory bank current
-- Agent protocol *(coming after `AGENTS.md`)*
+- [Agent protocol](#agent-protocol)
   4. `AGENTS.md`: session reads, pre-commit workflow, protected paths
   8. Guardrails: "do not touch" lists and "stop and ask"
 - Rules *(coming after `.agents/rules/`)*
@@ -123,3 +123,106 @@ Make updating it part of the process, not a good intention: the pre-commit workf
 **Interview Q:** *What's the difference between `progress.md` and a roadmap?*
 
 A roadmap is a plan of what you *hope* to build. `progress.md` records what is **actually true today**: what's implemented, what's in progress, and what's still undecided. An agent needs facts about the current state, not aspirations; otherwise it assumes features exist that were only planned.
+
+---
+
+## Agent protocol
+
+### 4. `AGENTS.md`: session reads, pre-commit workflow, protected paths
+
+`AGENTS.md` is a file at the repo root that tells **any** AI coding agent (Claude Code, Cursor, Windsurf, …) how to work in this repo. It's the team agreement for agents. It answers three questions:
+
+1. **What do I read first?** (session start)
+2. **What must I do before every commit?** (pre-commit workflow)
+3. **What must I never touch without asking?** (protected paths)
+
+Session start lists the files by path, in order:
+
+```md
+<!-- AGENTS.md -->
+1. `BRIEFING.md`: the company briefing (source of truth for business facts)
+2. `memory-bank/projectbrief.md`: business context (problems, KPIs, constraints)
+3. `memory-bank/techContext.md`: technical context (stack, folder map, decisions)
+4. `memory-bank/progress.md`: current state, open questions
+5. The `README.md` of **every folder you are about to edit**
+6. Every rule in `.agents/rules/` whose scope matches the task
+
+Then, before the first edit, state in one or two sentences: the task, and the files or folders you plan to change.
+```
+
+The pre-commit workflow is a numbered list of verbs, each with a real command:
+
+```md
+<!-- AGENTS.md -->
+1. **Confirm** you are on the task's feature branch, not `main`: `git branch --show-current`
+2. **Run** the configured formatter, linter, type checker, and tests for every app you changed.
+   *Today none are configured. If none exist, write "no checks configured" in the commit message. Never invent a command.*
+3. **Review** the scope of the change with `git status` and `git diff --stat` ... Stage files **by name**, never with `git add .`.
+4. **Verify** that no protected path appears in `git diff --cached --name-only` ...
+5. **Scan** the added lines for secrets and real patient data (PHI) ...
+6. **Update** `memory-bank/progress.md` if behaviour, structure, or decisions changed ...
+7. **Stop** if any step above failed: do not commit. Report which step failed and why to the developer.
+```
+
+The secrets/PHI scan in step 5 had to be tuned. My first version matched plain words like "secrets", so it would have raised a false alarm on every commit (including on `AGENTS.md` itself). The final version only matches **added lines** that contain real values:
+
+```bash
+git diff --cached | grep -iE '^\+.*((password|passwd|api[_-]?key|secret|token)[[:space:]]*[:=]|[0-9]{3}-[0-9]{2}-[0-9]{4}|(date of birth|dob|nhs number|mrn)[[:space:]]*[:=])'
+```
+
+I tested it both ways: no matches on the real changes, and 4/4 matches on a fake diff with `api_key = …`, `password: …`, an SSN-format number, and a date of birth.
+
+**Interview Q:** *What would you put in an `AGENTS.md` for a new repo?*
+
+Three things. Which context files to read first, listed by path. An ordered pre-commit checklist where every step is a verb with a command, so it can be checked. And a list of protected paths that need human approval. Then keep it honest: only reference tools that actually exist. If there are no tests yet, say so instead of writing "run the tests".
+
+**Interview Q:** *Why write "Never invent a command" in the workflow?*
+
+Because agents fill gaps with plausible guesses. If the workflow says "run `npm test`" and there's no `package.json`, the agent either fails or makes something up. Saying "today none are configured, write 'no checks configured'" keeps the workflow true for the repo as it is now, and it's easy to update when tests are added.
+
+**Interview Q:** *Why is `git add .` risky for an agent?*
+
+It stages every changed file in the folder, so a stray `.env` with an API key, test data with real patient details, or `.DS_Store` junk can end up in a public repo. Staging files by name means only the files the task changed get committed.
+
+### 8. Guardrails: "do not touch" lists and "stop and ask"
+
+**Guardrails** are the limits on what an agent may do on its own. They are two lists:
+
+- **Protected paths**: files the agent must not change without explicit human confirmation. Each one has a reason.
+- **Stop-and-ask triggers**: situations where the agent must pause and ask instead of deciding alone.
+
+```md
+<!-- AGENTS.md -->
+| Path              | Why it is protected |
+| `BRIEFING.md`     | Source of truth for company context; copied verbatim from 4Geeks |
+| `.devcontainer/`  | Shared development environment |
+| `AGENTS.md`, `.agents/` | This protocol and its rules; changes need human approval |
+| Lockfiles and CI config, once they exist | Generated files and shared pipelines |
+
+Never delete files without confirmation, wherever they are.
+```
+
+```md
+<!-- AGENTS.md -->
+## 5. Stop and ask the developer when…
+- The request is ambiguous, or could be read in more than one way.
+- A fact you need is not in `BRIEFING.md` or the memory bank. Don't guess.
+- The task would create a new top-level folder or a new app.
+- The task touches patient data, or anything related to HIPAA or UK GDPR.
+- The task requires changing a protected path.
+- Any pre-commit step fails.
+
+**Only commit or push when the developer asks you to.** Never open, merge, or close a Pull Request on your own.
+```
+
+**Interview Q:** *How do you stop an AI agent from making changes it shouldn't?*
+
+Make the limits explicit and checkable. A protected-paths list (with a reason for each path) plus a pre-commit step that checks the staged files against that list. A list of stop-and-ask triggers, so the agent pauses on ambiguity, missing facts, or sensitive data instead of guessing. And keep irreversible or outward-facing actions (commit, push, merge, delete) with the human.
+
+**Interview Q:** *Why should `AGENTS.md` protect itself?*
+
+Otherwise an agent could "fix" its own rules to get past a check, for example by removing a protected path that's in its way. Changes to the protocol and rules are policy changes, so a human approves them.
+
+**Interview Q:** *Isn't asking the human all the time slow?*
+
+Only if the triggers are vague. These are specific and rare: ambiguity, a missing fact, a new top-level folder, patient data, a protected file, or a failed check. Everything else the agent does on its own. One question is much cheaper than undoing a wrong change in a regulated healthcare codebase.
