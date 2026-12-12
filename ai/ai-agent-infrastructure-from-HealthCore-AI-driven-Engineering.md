@@ -12,12 +12,12 @@
 - [Agent protocol](#agent-protocol)
   4. `AGENTS.md`: session reads, pre-commit workflow, protected paths
   8. Guardrails: "do not touch" lists and "stop and ask"
-- Rules *(coming after `.agents/rules/`)*
+- [Rules](#rules)
   5. Rules vs skills
   6. Rule scopes: always active, file-pattern, agent-requested
   9. Monorepo structure: one responsibility per folder, no parallel trees
   10. AI and regulated data: HIPAA, UK GDPR, no PHI in the repo
-- Skills *(coming after `.agents/skills/`)*
+- [Skills](#skills)
   7. Designing a skill: one objective, inputs, verifiable acceptance criteria
 
 ---
@@ -226,3 +226,145 @@ Otherwise an agent could "fix" its own rules to get past a check, for example by
 **Interview Q:** *Isn't asking the human all the time slow?*
 
 Only if the triggers are vague. These are specific and rare: ambiguity, a missing fact, a new top-level folder, patient data, a protected file, or a failed check. Everything else the agent does on its own. One question is much cheaper than undoing a wrong change in a regulated healthcare codebase.
+
+---
+
+## Rules
+
+### 5. Rules vs skills
+
+- A **rule** is a convention the agent must respect **while** it works. It describes how things must be. Example: "new frontends go in `uis/`".
+- A **skill** is a procedure the agent **runs** to complete one task. It has inputs, steps, and an output. Example: "check my staged changes and report pass/fail".
+
+```md
+.agents/
+├── rules/
+│   └── monorepo-structure.md            # always true: where new code goes
+└── skills/
+    └── pre-commit-delivery-check/
+        └── SKILL.md                     # run on demand: check staged changes
+```
+
+**Interview Q:** *What's the difference between a rule and a skill?*
+
+A rule is a constraint, and a skill is a procedure. A rule shapes all matching work and has a scope. A skill is run for one task and has inputs, steps, and acceptance criteria. Quick test: if it says "always" or "never", it's a rule. If it says "do this, then this, then report", it's a skill.
+
+**Interview Q:** *Why not put everything in `AGENTS.md`?*
+
+The agent reads `AGENTS.md` every session, so a huge file wastes context and hides the important parts. I keep the protocol there and link to detailed rules and skills, which the agent opens when they apply.
+
+### 6. Rule scopes: always active, file-pattern, agent-requested
+
+A rule's **scope** says when it applies:
+
+| Scope | Applies | Example |
+|---|---|---|
+| **Always active** | To every task | Where new code goes |
+| **File-pattern** | Only when matching files are touched | Privacy rules for `data/**` |
+| **Agent-requested** | When the agent decides it's relevant, based on the rule's description | How to write a database migration |
+
+My rule states its scope on the first line:
+
+```md
+<!-- .agents/rules/monorepo-structure.md -->
+**Scope: always active.** Apply this rule to every task in this repository, whatever files it touches.
+```
+
+(The other two examples in the table are illustrations. This project has one rule, and it's always active.)
+
+**Interview Q:** *How do you choose a rule's scope?*
+
+Ask when breaking the rule would hurt. Code can be put in the wrong folder during any task, so that rule is always active. A rule that only matters for certain files should use a file pattern. Keep "always active" rare, because those rules use context on every task.
+
+### 9. Monorepo structure: one responsibility per folder, no parallel trees
+
+A **monorepo** holds many projects in one repository. It stays navigable when each top-level folder has **one responsibility**. A **parallel tree** is a second place for the same thing, such as `/frontend` next to `uis/`.
+
+```md
+<!-- .agents/rules/monorepo-structure.md -->
+| has screens or buttons, and is internal (dashboards, HR portal; entry view on `/`) | `uis/backoffice/` |
+| exposes an API or runs on a server / queue | `services/`, inside the single centralized FastAPI app (decision D4) |
+
+If nothing in the table fits, **stop and ask** the developer. Do not invent a new location.
+```
+
+A command makes the rule checkable. It prints staged new top-level entries that don't exist on `main`:
+
+```bash
+comm -13 <(git ls-tree --name-only main | sort) <(git diff --cached --name-only --diff-filter=A | cut -d/ -f1 | sort -u)
+```
+
+**Interview Q:** *Why do AI agents create duplicate folders, and how do you prevent it?*
+
+An agent often falls back on common names like `/frontend` or `/api` when it doesn't know the repo's own layout. I prevent it with a folder table, an explicit "never create these" list, and a command that shows any new top-level folder.
+
+**Interview Q:** *What are the trade-offs of a monorepo?*
+
+Shared types, one set of rules, and changes across apps in a single PR are the benefits. An agent can also see the whole system. The costs are slower CI if you build everything on each change, and less isolation between teams. Clear folder ownership matters more as it grows.
+
+### 10. AI and regulated data: HIPAA, UK GDPR, no PHI in the repo
+
+- **PHI** (protected health information): health data that can be linked to a person.
+- **HIPAA**: the US law that protects PHI. **UK GDPR**: the UK law for personal data, where health data gets extra protection.
+
+HealthCore has clinics in both countries, so both apply. The project decision is simple: no real patient data in the repo.
+
+```md
+<!-- memory-bank/techContext.md -->
+| D5 | No real patient data (PHI) and no secrets in the repo; use synthetic or anonymized data only | HIPAA + UK GDPR ... |
+```
+
+The pre-commit workflow supports that decision with a scan of the added lines (the full command is in concept 4), and any task that touches patient data is a "stop and ask" trigger.
+
+**Interview Q:** *How do you use AI coding agents safely in a healthcare project?*
+
+Keep real patient data away from the agent: use synthetic data in the repo and in tests. Write the constraint into the files the agent reads every session. Scan changes before each commit, and make anything touching patient data a human decision. Which AI tools may process PHI at all is a question for the compliance team.
+
+**Interview Q:** *Is a pattern scan enough to protect patient data?*
+
+No. It catches obvious cases such as `api_key = …`, SSN-format numbers, or a `date of birth:` field. It misses a patient's name in free text. It's one layer, together with synthetic data, human review, and access control. Git history also keeps deleted data, so preventing the commit is much easier than cleaning up later.
+
+---
+
+## Skills
+
+### 7. Designing a skill: one objective, inputs, verifiable acceptance criteria
+
+A good skill has four parts: **one objective**, **documented inputs**, **ordered steps**, and **acceptance criteria** anyone can check with a yes or no.
+
+```md
+<!-- .agents/skills/pre-commit-delivery-check/SKILL.md -->
+## Objective
+Verify that the currently staged changes pass every step of the `AGENTS.md` §3 pre-commit
+workflow, and report a pass/fail result for each step.
+
+## Inputs
+| I1 | **Expected branch**: the task's feature branch | `feature/agent-memory-bank` |
+| I2 | **Intended files**: the exact list of files this commit should contain | ... |
+
+## Acceptance criteria
+- [ ] **AC1, branch:** the output of step 1 equals I1, and is not `main`.
+- [ ] **AC3, scope:** the staged file list from step 3 is **exactly** the I2 list, with no extra and no missing files.
+- [ ] **AC5, secrets / PHI:** the step 5 command prints **nothing**.
+```
+
+It also says what it does **not** do:
+
+```md
+<!-- .agents/skills/pre-commit-delivery-check/SKILL.md -->
+- This skill **checks**. It does not commit, push, stage, unstage, or fix anything.
+```
+
+I ran it on a real commit (the one that added the skill): all six criteria gave a clear answer, and the verdict was `READY TO COMMIT`.
+
+**Interview Q:** *What makes acceptance criteria verifiable?*
+
+Two people running the check get the same answer. "The code is clean" is an opinion. "The scan prints nothing" or "the staged files equal this list" is a fact you can show with a command.
+
+**Interview Q:** *Why should a skill have only one objective?*
+
+It's easier to test, reuse, and trust. If a skill checks, fixes, and commits, a failure could come from any part, and it could change things you didn't expect. Mine only checks and reports, so it's safe to run at any time.
+
+**Interview Q:** *How do you test a skill?*
+
+Run it on a real case and confirm every criterion gets a clear pass or fail. Then run it on a case that should fail, such as the wrong branch or an extra staged file. I ran the full skill on a passing case, and tested its two pattern checks (protected paths and the secrets scan) on inputs that should and shouldn't match. A full run on a bad commit is the next test I'd add.
