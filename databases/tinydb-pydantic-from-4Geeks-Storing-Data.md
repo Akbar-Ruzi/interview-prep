@@ -53,10 +53,12 @@ The file on disk:
 }
 ```
 
-**Interview Q: When would you choose TinyDB, and when wouldn't you?**
+**Interview Q:** *When would you choose TinyDB, and when wouldn't you?*
+
 Use it for small apps, prototypes, scripts, tests and local tools: it needs no setup, and the data is easy to read. Don't use it when you have many concurrent users or a lot of data. It rewrites the whole JSON file on every write, has no indexes, and isn't safe for several processes writing at once. Then use SQLite, PostgreSQL or MongoDB.
 
-**Interview Q: How does a document database differ from a relational one?**
+**Interview Q:** *How does a document database differ from a relational one?*
+
 A document database stores flexible, self-contained records (like JSON) with no fixed schema, so two documents can have different fields. A relational database stores rows in tables with a fixed schema and links tables with foreign keys and joins.
 
 ---
@@ -76,7 +78,8 @@ contacts = [
 ids = db.insert_multiple(contacts)  # [2, 3]
 ```
 
-**Interview Q: TinyDB has no schema. What problem does that cause?**
+**Interview Q:** *TinyDB has no schema. What problem does that cause?*
+
 Nothing stops bad data. My database ended up with contacts missing an email, and even a `{"color": "red"}` record in the same table as the contacts. Queries then have to handle missing fields. The fix is to validate before storing (concept 7).
 
 ---
@@ -112,10 +115,12 @@ else:
 record = db.get(doc_id=3)
 ```
 
-**Interview Q: Why use `&` and `|` instead of `and` and `or`?**
+**Interview Q:** *Why use `&` and `|` instead of `and` and `or`?*
+
 Python's `and` and `or` can't be overloaded, so a library can't change what they do. TinyDB overloads the `&` and `|` operators to combine query conditions. Because `&` and `|` bind more tightly than `==` and `>=`, each condition needs its own parentheses.
 
-**Interview Q: What's the difference between `search` and `get`?**
+**Interview Q:** *What's the difference between `search` and `get`?*
+
 `search` returns a list of every match. `get` returns a single document or `None`, so always check for `None` before using the result.
 
 ---
@@ -140,7 +145,8 @@ db.update(Contact.name == "Ana", {"email": "ana.new@mail.com"})
 
 TinyDB calls the second argument like a function on each document to test the condition. A dictionary can't be called, which explains the confusing error message.
 
-**Interview Q: Why does an update return a list?**
+**Interview Q:** *Why does an update return a list?*
+
 A condition can match many documents, and `update` changes all of them. The list of IDs tells you how many were changed. An empty list means nothing matched.
 
 ---
@@ -157,10 +163,12 @@ ids = db.upsert(contact, Contact.email == contact["email"])
 # First run: inserts and returns [1]. Later runs: update and return [1].
 ```
 
-**Interview Q: How do you prevent duplicate records?**
+**Interview Q:** *How do you prevent duplicate records?*
+
 Match on a field that should be unique, such as email, then upsert, or check with `search` and insert only when nothing is found. TinyDB has no unique constraints, so this is the application's job. In a real database, a unique index is safer, because "check, then insert" can race when two requests run at once (see [MongoDB concept 7](mongodb-mongoose-from-StackMeet.md)).
 
-**Interview Q: When is `insert` still the right choice?**
+**Interview Q:** *When is `insert` still the right choice?*
+
 When every write should be a new record, such as log entries, orders or events.
 
 ---
@@ -174,7 +182,8 @@ removed = db.remove(Contact.name == "Ana")  # every Ana
 db.remove(doc_ids=[3])                      # one document by ID
 ```
 
-**Interview Q: What's risky about `remove` with a condition?**
+**Interview Q:** *What's risky about `remove` with a condition?*
+
 It deletes **every** match, not just the first one. Run the same condition through `search` first to see what will be deleted, or delete by `doc_ids` when you mean one specific record.
 
 ---
@@ -207,10 +216,12 @@ user_id = db.insert(user.model_dump())
 
 **A naming clash I avoided.** The course example calls the model `Contact`, but my code already had `Contact = Query()`. Using one name for both would make the later assignment replace the earlier one, so I named the model `User`.
 
-**Interview Q: Why validate data before storing it?**
+**Interview Q:** *Why validate data before storing it?*
+
 To keep the database consistent. Bad data caught at the boundary gives a clear error immediately. Bad data that gets stored breaks queries and reports later, and it's harder to trace back to its source.
 
-**Interview Q: Why call `model_dump()`?**
+**Interview Q:** *Why call `model_dump()`?*
+
 A Pydantic model is a Python object, not a dictionary, and TinyDB needs a dictionary it can save as JSON. `model_dump()` converts it. In Pydantic 1, this method was called `.dict()`.
 
 ---
@@ -234,7 +245,8 @@ except ValidationError as error:
     #   Field required [type=missing, ...]
 ```
 
-**Interview Q: How would this look in a web API?**
+**Interview Q:** *How would this look in a web API?*
+
 Frameworks like FastAPI use Pydantic models as request bodies. If validation fails, FastAPI returns a `422 Unprocessable Entity` response listing the errors, before your endpoint code runs (concept 13).
 
 ---
@@ -256,7 +268,8 @@ User(**{"name": "Ana", "email": "a@x", "age": 30}).model_dump()
 # {'name': 'Ana', 'email': 'a@x'}: age is silently dropped
 ```
 
-**Interview Q: How would you validate the email format, and reject unknown fields?**
+**Interview Q:** *How would you validate the email format, and reject unknown fields?*
+
 Use `EmailStr` from Pydantic (it needs the `email-validator` package) to check the format. Set `model_config = ConfigDict(extra="forbid")` on the model to raise an error for unknown fields instead of dropping them.
 
 ---
@@ -286,10 +299,12 @@ The workflow: raw dictionary → **Pydantic model** (validation and type checks)
 
 `model_validate` and `model_validate_json` are called on the **class**. The others are called on an **instance**.
 
-**Interview Q: What's the difference between `model_dump()` and `model_dump_json()`?**
+**Interview Q:** *What's the difference between `model_dump()` and `model_dump_json()`?*
+
 `model_dump()` returns a Python dictionary, for code that works with Python objects, such as TinyDB. `model_dump_json()` returns a JSON string, ready to send over the network or write to a file.
 
-**Interview Q: What changed from Pydantic v1 to v2?**
+**Interview Q:** *What changed from Pydantic v1 to v2?*
+
 The methods were renamed with a `model_` prefix: `.dict()` became `model_dump()`, `.json()` became `model_dump_json()`, `parse_obj()` became `model_validate()` and `.copy()` became `model_copy()`. Pydantic v2 is also much faster, because its core was rewritten in Rust. Use the v2 names in new projects.
 
 ---
@@ -339,10 +354,12 @@ uv run uvicorn store_data.api:app --reload
 
 **The bug I hit.** Uvicorn failed with `Attribute "app" not found in module "store_data.api"`. I had pasted the code into `api.py` but hadn't saved it, so the file on disk was empty. The command was right: Uvicorn found the module but no `app` inside it.
 
-**Interview Q: What is uvicorn, and why does FastAPI need it?**
+**Interview Q:** *What is uvicorn, and why does FastAPI need it?*
+
 Uvicorn is an ASGI server: it listens for HTTP requests and passes them to the app. FastAPI is the framework that defines what each endpoint does. ASGI (Asynchronous Server Gateway Interface) is the standard that connects the two, the async successor to WSGI, which Flask and Django traditionally use.
 
-**Interview Q: Where does the `/docs` page come from?**
+**Interview Q:** *Where does the `/docs` page come from?*
+
 FastAPI builds an OpenAPI description of the API (served at `/openapi.json`) from the routes, type hints and Pydantic models. `/docs` shows that description in Swagger UI. Because it comes from the code, the documentation stays up to date.
 
 ---
@@ -457,19 +474,24 @@ def get_contacts():
     return db.all()
 ```
 
-**Interview Q: What is a decorator in Python?**
+**Interview Q:** *What is a decorator in Python?*
+
 A function that takes a function and returns a function. `@decorator` above `def f` is shorthand for `f = decorator(f)`. Decorators add behavior such as logging, timing, caching (`@functools.lru_cache`) or access checks, or they register the function somewhere, like FastAPI routes, without changing the function's code.
 
-**Interview Q: Why use `functools.wraps` in a decorator?**
+**Interview Q:** *Why use `functools.wraps` in a decorator?*
+
 Without it, the decorated function takes the wrapper's identity: its `__name__` becomes `"wrapper"` and its docstring is lost. That breaks debugging, logs and tools that rely on function names. `@functools.wraps(func)` copies them from the original.
 
-**Interview Q: When does FastAPI register a route, and when does the handler run?**
+**Interview Q:** *When does FastAPI register a route, and when does the handler run?*
+
 The decorator registers the route once, when the module is imported at startup. The handler runs each time a request matches that method and path. That's why the `db = TinyDB(...)` line at the top of the module also runs only once.
 
-**Interview Q: What's the difference between PUT and PATCH?**
+**Interview Q:** *What's the difference between PUT and PATCH?*
+
 PUT replaces the whole resource with the data sent, so fields left out are lost. PATCH updates only the fields sent. PUT is idempotent: sending the same PUT twice gives the same result as sending it once. PATCH isn't guaranteed to be, for example when it means "add 1 to the counter".
 
-**Interview Q: Can two endpoints share a path?**
+**Interview Q:** *Can two endpoints share a path?*
+
 Yes, if they use different HTTP methods. `GET /contacts` and `POST /contacts` are separate routes, because the router matches the method and the path together.
 
 ---
@@ -496,10 +518,12 @@ A request missing `email` gets a `422 Unprocessable Entity` response, and `creat
 
 `loc` says where the problem is: in the request body, field `email`.
 
-**Interview Q: What's the difference between a 400 and a 422 error?**
+**Interview Q:** *What's the difference between a 400 and a 422 error?*
+
 `400 Bad Request` means the request itself is broken, such as malformed JSON. `422 Unprocessable Entity` means the JSON is valid but its content fails validation, such as a missing field or a wrong type. FastAPI returns 422 for Pydantic validation errors.
 
-**Interview Q: What happens to extra fields in the request?**
+**Interview Q:** *What happens to extra fields in the request?*
+
 By default, Pydantic ignores them (concept 9). Sending `"age": 30` returns and stores only `name` and `email`.
 
 ---
@@ -529,7 +553,8 @@ def get_contacts():
     return [{"id": doc.doc_id, **doc} for doc in db.all()]
 ```
 
-**Interview Q: Why should every resource in an API response include its ID?**
+**Interview Q:** *Why should every resource in an API response include its ID?*
+
 The ID is how clients refer to the resource in later requests, such as `GET /contacts/1` or `DELETE /contacts/1`. Without it, a client can only list the data, not work with one item.
 
 ---
@@ -540,10 +565,12 @@ FastAPI runs a plain `def` endpoint in a **thread pool**, so several requests ca
 
 My app opens TinyDB once, at module level, and every request shares that one `db` object. TinyDB is **not thread-safe**: it reads and rewrites the whole JSON file, so two simultaneous writes can lose data or corrupt the file.
 
-**Interview Q: Is this API ready for production?**
+**Interview Q:** *Is this API ready for production?*
+
 No. It's fine for learning and for a single user. For real traffic, I'd use a database built for concurrent access, such as SQLite or PostgreSQL, or at least protect TinyDB writes with a lock. I'd also add IDs to the list response, `GET`/`DELETE` by ID with a `404` when the ID doesn't exist, and a check for duplicate emails.
 
-**Interview Q: When should an endpoint be `def`, and when `async def`?**
+**Interview Q:** *When should an endpoint be `def`, and when `async def`?*
+
 Use `async def` when the endpoint awaits async libraries, such as an async database driver or HTTP client. Use plain `def` when it calls blocking code, like TinyDB's file access, so FastAPI runs it in a thread instead of blocking the event loop for every other request.
 
 ---
@@ -564,7 +591,8 @@ if __name__ == "__main__":
 
 Python sets `__name__` to `"__main__"` when you run the file directly, and to the module's name (here `"store_data.main"`) when the file is imported.
 
-**Interview Q: What does `if __name__ == "__main__"` do?**
+**Interview Q:** *What does `if __name__ == "__main__"` do?*
+
 It runs `main()` only when the file is run directly, not when another file imports it. Without it, importing the module would also run the script, such as inserting into the database. Putting the code in a `main()` function also lets other tools call it, like the `uv run start` command in concept 17.
 
 ---
@@ -583,5 +611,6 @@ module-name = "store_data"
 
 **The bug I hit.** At first `uv run` failed with `Expected a Python module at: src/storing_data_in_light_databases/__init__.py`. The uv build backend expects the package folder to match the project name (`storing-data-in-light-databases`), but mine was `src/store_data/`. Setting `module-name = "store_data"` fixed it. Putting `start = ...` under the wrong section also failed, with `Failed to spawn: start`: commands must go under `[project.scripts]`.
 
-**Interview Q: Why does `uv run` build your project before running it?**
+**Interview Q:** *Why does `uv run` build your project before running it?*
+
 `uv run` installs the project into its virtual environment so its package can be imported and its scripts exist. If the build fails, nothing runs, and dependencies like `tinydb` aren't installed either.
