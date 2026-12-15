@@ -21,12 +21,13 @@
   10. Pydantic model methods: `model_dump`, `model_validate`, `model_dump_json`, `model_copy`
 - [FastAPI with TinyDB](#fastapi-with-tinydb)
   11. A small API: routes, uvicorn and `/docs`
-  12. Request body validation: a Pydantic model as a parameter
-  13. Building the response: `{"id": doc_id, **contact_dict}`
-  14. `def` endpoints and TinyDB's thread safety
+  12. Decorators: how `@app.get` and `@app.post` register routes
+  13. Request body validation: a Pydantic model as a parameter
+  14. Building the response: `{"id": doc_id, **contact_dict}`
+  15. `def` endpoints and TinyDB's thread safety
 - [Python project setup](#python-project-setup)
-  15. `def main()` and `if __name__ == "__main__"`
-  16. `pyproject.toml` scripts with uv: `uv run start`
+  16. `def main()` and `if __name__ == "__main__"`
+  17. `pyproject.toml` scripts with uv: `uv run start`
 
 ---
 
@@ -234,7 +235,7 @@ except ValidationError as error:
 ```
 
 **Interview Q: How would this look in a web API?**
-Frameworks like FastAPI use Pydantic models as request bodies. If validation fails, FastAPI returns a `422 Unprocessable Entity` response listing the errors, before your endpoint code runs (concept 12).
+Frameworks like FastAPI use Pydantic models as request bodies. If validation fails, FastAPI returns a `422 Unprocessable Entity` response listing the errors, before your endpoint code runs (concept 13).
 
 ---
 
@@ -346,7 +347,134 @@ FastAPI builds an OpenAPI description of the API (served at `/openapi.json`) fro
 
 ---
 
-### 12. Request body validation: a Pydantic model as a parameter
+### 12. Decorators: how `@app.get` and `@app.post` register routes
+
+**What a decorator is.** A decorator is a function that takes another function and returns a function, to extend it, change it or register it, without editing its code. The `@` syntax is a shortcut:
+
+```python
+@decorator
+def my_function():
+    pass
+
+# is the same as:
+def my_function():
+    pass
+
+my_function = decorator(my_function)
+```
+
+A decorator you write yourself usually returns a **wrapper** function that adds behavior around the original:
+
+```python
+import functools
+
+
+def log_calls(func):
+    @functools.wraps(func)  # keeps func's name and docstring on the wrapper
+    def wrapper(*args, **kwargs):
+        print(f"Calling {func.__name__}")
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+@log_calls
+def greet(name):
+    return f"Hello, {name}"
+
+
+greet("Ana")  # prints "Calling greet", returns "Hello, Ana"
+```
+
+**How FastAPI uses them.** `@app.post("/contacts")` tells FastAPI: when a POST request arrives at `/contacts`, call `create_contact()`. `app.post("/contacts")` returns a decorator, which registers the function as a route and returns it unchanged.
+
+```python
+@app.post("/contacts")
+def create_contact(contact: Contact):
+    ...
+
+# is the same as:
+def create_contact(contact: Contact):
+    ...
+
+create_contact = app.post("/contacts")(create_contact)
+```
+
+Registering happens **once**, when Python imports the module at startup. The function body runs **on every matching request**.
+
+| Code | Purpose |
+|---|---|
+| `@app.get` | The HTTP method |
+| `"/contacts"` | The URL path |
+| `get_contacts()` | The handler: the function that runs |
+
+The function's name doesn't set the URL: renaming `get_contacts` to `retrieve_all_contacts` keeps the endpoint at `GET /contacts`. FastAPI uses the name only for the `/docs` page, where `get_contacts` appears as "Get Contacts".
+
+**The request workflow in my API:**
+
+```mermaid
+flowchart TD
+    client["Client<br/>React app, Postman or /docs<br/>sends an HTTP request"]
+    router{"FastAPI router<br/>matches the HTTP method and URL"}
+    validate{"Pydantic validates<br/>the JSON body"}
+    error["422 response<br/>create_contact() never runs"]
+    post["POST /contacts<br/>create_contact()<br/>inserts the contact"]
+    get["GET /contacts<br/>get_contacts()<br/>reads every contact"]
+    db[("TinyDB<br/>contacts.json")]
+
+    client --> router
+    router -->|POST| validate
+    validate -->|invalid| error
+    validate -->|valid| post
+    router -->|GET| get
+    post -->|"db.insert()"| db
+    get -->|"db.all()"| db
+```
+
+**Common route decorators:**
+
+| Decorator | Purpose | Example |
+|---|---|---|
+| `@app.get()` | Read data | `GET /contacts` |
+| `@app.post()` | Create data | `POST /contacts` |
+| `@app.put()` | Replace a whole resource | `PUT /contacts/1` |
+| `@app.patch()` | Update part of a resource | `PATCH /contacts/1` |
+| `@app.delete()` | Delete data | `DELETE /contacts/1` |
+
+**Compared with Express.** Both register a handler for a method and path. Express passes the handler as a callback argument; FastAPI uses a decorator. FastAPI also validates the request and converts the return value to JSON for you, where Express needs `res.json()`.
+
+```js
+// Express (JavaScript)
+app.get('/contacts', (req, res) => {
+  res.json(db.all());
+});
+```
+
+```python
+# FastAPI (Python)
+@app.get("/contacts")
+def get_contacts():
+    return db.all()
+```
+
+**Interview Q: What is a decorator in Python?**
+A function that takes a function and returns a function. `@decorator` above `def f` is shorthand for `f = decorator(f)`. Decorators add behavior such as logging, timing, caching (`@functools.lru_cache`) or access checks, or they register the function somewhere, like FastAPI routes, without changing the function's code.
+
+**Interview Q: Why use `functools.wraps` in a decorator?**
+Without it, the decorated function takes the wrapper's identity: its `__name__` becomes `"wrapper"` and its docstring is lost. That breaks debugging, logs and tools that rely on function names. `@functools.wraps(func)` copies them from the original.
+
+**Interview Q: When does FastAPI register a route, and when does the handler run?**
+The decorator registers the route once, when the module is imported at startup. The handler runs each time a request matches that method and path. That's why the `db = TinyDB(...)` line at the top of the module also runs only once.
+
+**Interview Q: What's the difference between PUT and PATCH?**
+PUT replaces the whole resource with the data sent, so fields left out are lost. PATCH updates only the fields sent. PUT is idempotent: sending the same PUT twice gives the same result as sending it once. PATCH isn't guaranteed to be, for example when it means "add 1 to the counter".
+
+**Interview Q: Can two endpoints share a path?**
+Yes, if they use different HTTP methods. `GET /contacts` and `POST /contacts` are separate routes, because the router matches the method and the path together.
+
+---
+
+### 13. Request body validation: a Pydantic model as a parameter
 
 When an endpoint parameter is a Pydantic model, FastAPI reads the request's JSON body and validates it against the model **before** calling the function. Pydantic validates automatically: the function never sees invalid data.
 
@@ -376,7 +504,7 @@ By default, Pydantic ignores them (concept 9). Sending `"age": 30` returns and s
 
 ---
 
-### 13. Building the response: `{"id": doc_id, **contact_dict}`
+### 14. Building the response: `{"id": doc_id, **contact_dict}`
 
 `**contact_dict` unpacks the dictionary into a new one, so the response merges the new ID with the contact's fields:
 
@@ -406,7 +534,7 @@ The ID is how clients refer to the resource in later requests, such as `GET /con
 
 ---
 
-### 14. `def` endpoints and TinyDB's thread safety
+### 15. `def` endpoints and TinyDB's thread safety
 
 FastAPI runs a plain `def` endpoint in a **thread pool**, so several requests can run at the same time, each in its own thread. An `async def` endpoint runs on the event loop instead, and must not block it with slow calls.
 
@@ -422,7 +550,7 @@ Use `async def` when the endpoint awaits async libraries, such as an async datab
 
 ## Python project setup
 
-### 15. `def main()` and `if __name__ == "__main__"`
+### 16. `def main()` and `if __name__ == "__main__"`
 
 ```python
 def main():
@@ -437,11 +565,11 @@ if __name__ == "__main__":
 Python sets `__name__` to `"__main__"` when you run the file directly, and to the module's name (here `"store_data.main"`) when the file is imported.
 
 **Interview Q: What does `if __name__ == "__main__"` do?**
-It runs `main()` only when the file is run directly, not when another file imports it. Without it, importing the module would also run the script, such as inserting into the database. Putting the code in a `main()` function also lets other tools call it, like the `uv run start` command in concept 16.
+It runs `main()` only when the file is run directly, not when another file imports it. Without it, importing the module would also run the script, such as inserting into the database. Putting the code in a `main()` function also lets other tools call it, like the `uv run start` command in concept 17.
 
 ---
 
-### 16. `pyproject.toml` scripts with uv: `uv run start`
+### 17. `pyproject.toml` scripts with uv: `uv run start`
 
 `[project.scripts]` defines commands. `start = "store_data.main:main"` means: in the `store_data` package, open `main.py` and call its `main` function.
 
