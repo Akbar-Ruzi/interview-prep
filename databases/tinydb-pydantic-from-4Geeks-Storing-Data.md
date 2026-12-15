@@ -28,6 +28,8 @@
 - [Python project setup](#python-project-setup)
   16. `def main()` and `if __name__ == "__main__"`
   17. `pyproject.toml` scripts with uv: `uv run start`
+- [Seeding data](#seeding-data)
+  18. Seeders: filling the database with starting data
 
 ---
 
@@ -614,3 +616,64 @@ module-name = "store_data"
 **Interview Q:** *Why does `uv run` build your project before running it?*
 
 `uv run` installs the project into its virtual environment so its package can be imported and its scripts exist. If the build fails, nothing runs, and dependencies like `tinydb` aren't installed either.
+
+---
+
+## Seeding data
+
+### 18. Seeders: filling the database with starting data
+
+A **seeder** is a script that fills the database with starting data: realistic but fake (no real personal information), matching the schema, and the same every run. It gives everyone the same data for development, testing, demos and onboarding, without typing records by hand.
+
+**Example** (not in the project yet). It validates each contact with Pydantic, and uses `upsert` on the email, so running it twice doesn't create duplicates:
+
+```python
+# seed.py
+from pydantic import BaseModel
+from tinydb import Query, TinyDB
+
+
+class Contact(BaseModel):
+    name: str
+    email: str
+
+
+SEED_CONTACTS = [
+    {"name": "Ana Lopez", "email": "ana@example.com"},
+    {"name": "Juan Perez", "email": "juan@example.com"},
+    {"name": "Maria Garcia", "email": "maria@example.com"},
+]
+
+
+def seed():
+    db = TinyDB("contacts.json", indent=4)
+    ContactQuery = Query()
+    for data in SEED_CONTACTS:
+        contact = Contact(**data)  # validate the seed data too
+        db.upsert(contact.model_dump(), ContactQuery.email == contact.email)
+    print(f"Seeded {len(SEED_CONTACTS)} contacts, {len(db)} in total")
+
+
+if __name__ == "__main__":
+    seed()
+```
+
+| Seeders | Migrations |
+|---|---|
+| Add **data** | Change the **structure** (tables, columns, indexes) |
+| For development, testing and demos | For evolving the schema over time, in every environment |
+| Can run many times, if idempotent | Run once per schema version |
+
+Run a seeder when starting a project, after clearing the database, when setting up a new environment, and before a demo.
+
+**Interview Q:** *What's the difference between a seeder and a migration?*
+
+A migration changes the database's structure, such as adding a column, and runs once per version, in every environment including production. A seeder adds data, mainly for development and testing.
+
+**Interview Q:** *How do you make a seeder safe to run more than once?*
+
+Make it idempotent: running it again gives the same result. Match each record on a unique field and upsert it, as above, or clear the seeded data before inserting it again. A seeder that only calls `insert` creates duplicates on every run.
+
+**Interview Q:** *Should seed data come from real users?*
+
+No. Use fake data, written by hand or generated with a library like Faker. Real personal data in development and test environments is a privacy and security risk.
