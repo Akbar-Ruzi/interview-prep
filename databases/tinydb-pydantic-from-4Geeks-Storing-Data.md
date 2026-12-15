@@ -625,37 +625,53 @@ module-name = "store_data"
 
 A **seeder** is a script that fills the database with starting data: realistic but fake (no real personal information), matching the schema, and the same every run. It gives everyone the same data for development, testing, demos and onboarding, without typing records by hand.
 
-**Example** (not in the project yet). It validates each contact with Pydantic, and uses `upsert` on the email, so running it twice doesn't create duplicates:
+**My seeder.** It empties the database with `truncate()`, then validates and inserts each contact with the shared Pydantic model:
 
 ```python
-# seed.py
-from pydantic import BaseModel
-from tinydb import Query, TinyDB
+# src/store_data/seed.py
+from tinydb import TinyDB
+
+from store_data.models import Contact
 
 
-class Contact(BaseModel):
-    name: str
-    email: str
-
-
-SEED_CONTACTS = [
-    {"name": "Ana Lopez", "email": "ana@example.com"},
-    {"name": "Juan Perez", "email": "juan@example.com"},
-    {"name": "Maria Garcia", "email": "maria@example.com"},
-]
-
-
-def seed():
+def main():
     db = TinyDB("contacts.json", indent=4)
-    ContactQuery = Query()
-    for data in SEED_CONTACTS:
-        contact = Contact(**data)  # validate the seed data too
-        db.upsert(contact.model_dump(), ContactQuery.email == contact.email)
-    print(f"Seeded {len(SEED_CONTACTS)} contacts, {len(db)} in total")
+
+    db.truncate()
+
+    seed_data = [
+        {"name": "Alice", "email": "alice@example.com"},
+        {"name": "Bob", "email": "bob@example.com"},
+        {"name": "Charlie", "email": "charlie@example.com"},
+    ]
+
+    for item in seed_data:
+        contact = Contact(**item)
+        db.insert(contact.model_dump())
+
+    print(f"Seeded {len(seed_data)} contacts into the database.")
 
 
 if __name__ == "__main__":
-    seed()
+    main()
+```
+
+I run it with `uv run seed`, defined in `pyproject.toml` (the uv equivalent of a pipenv `[scripts]` entry):
+
+```toml
+[project.scripts]
+seed = "store_data.seed:main"
+```
+
+**Running it many times still leaves 3 contacts.** Each run does the same two steps: empty the database, then insert Alice, Bob and Charlie. Without `truncate()`, each run would add another copy: 6 contacts, then 9, then 12.
+
+**Another way: upsert.** Instead of emptying the database, match each contact on its email and update or insert it:
+
+```python
+ContactQuery = Query()
+for item in seed_data:
+    contact = Contact(**item)
+    db.upsert(contact.model_dump(), ContactQuery.email == contact.email)
 ```
 
 | Seeders | Migrations |
@@ -673,6 +689,14 @@ A migration changes the database's structure, such as adding a column, and runs 
 **Interview Q:** *How do you make a seeder safe to run more than once?*
 
 Make it idempotent: running it again gives the same result. Match each record on a unique field and upsert it, as above, or clear the seeded data before inserting it again. A seeder that only calls `insert` creates duplicates on every run.
+
+**Interview Q:** *You run your seeder five times. How many contacts are in the database, and why?*
+
+Three, the same as after one run. The seeder calls `truncate()` first, so every run starts from an empty database and inserts the same 3 contacts. Getting the same result however many times it runs makes it **idempotent**.
+
+**Interview Q:** *Should a seeder use `truncate()` or `upsert`?*
+
+`truncate()` is simpler and gives an exact, known state, but it deletes **everything** in the table, including records added by hand. When I seeded, a contact I'd created through the API disappeared. `upsert` keeps other records and updates the seeded ones, but it never removes old seed records that are no longer in the list. Either way, never point a seeder that truncates at a production database.
 
 **Interview Q:** *Should seed data come from real users?*
 
