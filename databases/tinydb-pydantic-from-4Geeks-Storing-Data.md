@@ -1,6 +1,7 @@
 # Interview Notes: TinyDB and Pydantic
 
-> Every snippet is from my 4Geeks Academy exercise "Storing Data in Light Databases" (Python 3.12, TinyDB 4.9, Pydantic 2, uv), shortened where needed.
+> Every snippet is from my 4Geeks Academy exercise "Storing Data in Light Databases" (Python 3.12, TinyDB 4.9, Pydantic 2, FastAPI, uv), shortened where needed.
+> Snippets marked **Planned fix** show the fix I would make. They aren't in the project yet.
 > For each concept: what it is, the project code, and a likely interview question.
 > Related notes: [MongoDB and Mongoose (StackMeet)](mongodb-mongoose-from-StackMeet.md), another document database.
 
@@ -17,9 +18,15 @@
   7. Pydantic as a schema layer: validate, then store
   8. `ValidationError`: what fails and how to handle it
   9. Type coercion and extra fields
+  10. Pydantic model methods: `model_dump`, `model_validate`, `model_dump_json`, `model_copy`
+- [FastAPI with TinyDB](#fastapi-with-tinydb)
+  11. A small API: routes, uvicorn and `/docs`
+  12. Request body validation: a Pydantic model as a parameter
+  13. Building the response: `{"id": doc_id, **contact_dict}`
+  14. `def` endpoints and TinyDB's thread safety
 - [Python project setup](#python-project-setup)
-  10. `def main()` and `if __name__ == "__main__"`
-  11. `pyproject.toml` scripts with uv: `uv run start`
+  15. `def main()` and `if __name__ == "__main__"`
+  16. `pyproject.toml` scripts with uv: `uv run start`
 
 ---
 
@@ -227,7 +234,7 @@ except ValidationError as error:
 ```
 
 **Interview Q: How would this look in a web API?**
-Frameworks like FastAPI use Pydantic models as request bodies. If validation fails, FastAPI returns a `422 Unprocessable Entity` response listing the errors, before your endpoint code runs.
+Frameworks like FastAPI use Pydantic models as request bodies. If validation fails, FastAPI returns a `422 Unprocessable Entity` response listing the errors, before your endpoint code runs (concept 12).
 
 ---
 
@@ -253,9 +260,169 @@ Use `EmailStr` from Pydantic (it needs the `email-validator` package) to check t
 
 ---
 
+### 10. Pydantic model methods: `model_dump`, `model_validate`, `model_dump_json`, `model_copy`
+
+`model_dump()` is a **serialization** method: it turns a model into a plain Python dictionary. It doesn't save anything. Storing the dictionary is TinyDB's job.
+
+```python
+contact = Contact(name="John", email="john@example.com")  # a Pydantic object, not a dict
+
+data = contact.model_dump()
+# {'name': 'John', 'email': 'john@example.com'}
+
+db.insert(data)
+```
+
+The workflow: raw dictionary → **Pydantic model** (validation and type checks) → `model_dump()` (dictionary) → **TinyDB** (saved to a JSON file).
+
+| Method | What it does | Returns |
+|---|---|---|
+| `Contact.model_validate(raw_data)` | Validates a dictionary and creates the model, like `Contact(**raw_data)` | A model |
+| `Contact.model_validate_json(text)` | Same, from a JSON string | A model |
+| `contact.model_dump()` | Converts the model to a dictionary | `dict` |
+| `contact.model_dump_json()` | Converts the model to a JSON string | `str`: `'{"name":"John","email":"john@example.com"}'` |
+| `contact.model_copy(update={"email": "new@example.com"})` | Copies the model, optionally changing fields | A new model, the original is unchanged |
+
+`model_validate` and `model_validate_json` are called on the **class**. The others are called on an **instance**.
+
+**Interview Q: What's the difference between `model_dump()` and `model_dump_json()`?**
+`model_dump()` returns a Python dictionary, for code that works with Python objects, such as TinyDB. `model_dump_json()` returns a JSON string, ready to send over the network or write to a file.
+
+**Interview Q: What changed from Pydantic v1 to v2?**
+The methods were renamed with a `model_` prefix: `.dict()` became `model_dump()`, `.json()` became `model_dump_json()`, `parse_obj()` became `model_validate()` and `.copy()` became `model_copy()`. Pydantic v2 is also much faster, because its core was rewritten in Rust. Use the v2 names in new projects.
+
+---
+
+## FastAPI with TinyDB
+
+### 11. A small API: routes, uvicorn and `/docs`
+
+FastAPI turns Python functions into HTTP endpoints. A decorator such as `@app.post("/contacts")` connects an HTTP method and a URL path to the function below it.
+
+```python
+# src/store_data/api.py
+from fastapi import FastAPI
+from pydantic import BaseModel
+from tinydb import TinyDB
+
+app = FastAPI()
+db = TinyDB("contacts.json", indent=4)
+
+
+class Contact(BaseModel):
+    name: str
+    email: str
+
+
+@app.post("/contacts")
+def create_contact(contact: Contact):
+    contact_dict = contact.model_dump()
+    doc_id = db.insert(contact_dict)
+    return {"id": doc_id, **contact_dict}
+
+
+@app.get("/contacts")
+def get_contacts():
+    return db.all()
+```
+
+FastAPI doesn't run the app by itself: a server called **uvicorn** does.
+
+```bash
+uv run uvicorn store_data.api:app --reload
+```
+
+- `store_data.api:app` means: in the `store_data` package, open `api.py` and use the object named `app`.
+- `--reload` restarts the server whenever a file is saved. Use it in development only.
+- **http://127.0.0.1:8000/docs** is an interactive page FastAPI generates from the code, where you can send test requests.
+
+**The bug I hit.** Uvicorn failed with `Attribute "app" not found in module "store_data.api"`. I had pasted the code into `api.py` but hadn't saved it, so the file on disk was empty. The command was right: Uvicorn found the module but no `app` inside it.
+
+**Interview Q: What is uvicorn, and why does FastAPI need it?**
+Uvicorn is an ASGI server: it listens for HTTP requests and passes them to the app. FastAPI is the framework that defines what each endpoint does. ASGI (Asynchronous Server Gateway Interface) is the standard that connects the two, the async successor to WSGI, which Flask and Django traditionally use.
+
+**Interview Q: Where does the `/docs` page come from?**
+FastAPI builds an OpenAPI description of the API (served at `/openapi.json`) from the routes, type hints and Pydantic models. `/docs` shows that description in Swagger UI. Because it comes from the code, the documentation stays up to date.
+
+---
+
+### 12. Request body validation: a Pydantic model as a parameter
+
+When an endpoint parameter is a Pydantic model, FastAPI reads the request's JSON body and validates it against the model **before** calling the function. Pydantic validates automatically: the function never sees invalid data.
+
+```python
+@app.post("/contacts")
+def create_contact(contact: Contact):  # FastAPI validates the JSON body here
+    ...
+```
+
+A request missing `email` gets a `422 Unprocessable Entity` response, and `create_contact` never runs:
+
+```json
+{
+  "detail": [
+    {"type": "missing", "loc": ["body", "email"], "msg": "Field required", "input": {"name": "Bo"}}
+  ]
+}
+```
+
+`loc` says where the problem is: in the request body, field `email`.
+
+**Interview Q: What's the difference between a 400 and a 422 error?**
+`400 Bad Request` means the request itself is broken, such as malformed JSON. `422 Unprocessable Entity` means the JSON is valid but its content fails validation, such as a missing field or a wrong type. FastAPI returns 422 for Pydantic validation errors.
+
+**Interview Q: What happens to extra fields in the request?**
+By default, Pydantic ignores them (concept 9). Sending `"age": 30` returns and stores only `name` and `email`.
+
+---
+
+### 13. Building the response: `{"id": doc_id, **contact_dict}`
+
+`**contact_dict` unpacks the dictionary into a new one, so the response merges the new ID with the contact's fields:
+
+```python
+contact_dict = contact.model_dump()  # {'name': 'Ana', 'email': 'ana@mail.com'}
+doc_id = db.insert(contact_dict)     # 1
+return {"id": doc_id, **contact_dict}
+# {"id": 1, "name": "Ana", "email": "ana@mail.com"}
+```
+
+FastAPI converts the returned dictionary to JSON automatically.
+
+**A naming slip in my code.** I first named the `model_dump()` result `contact_id`, but it holds a dictionary of the contact's data, not an ID. `contact_dict` describes it correctly. Clear names matter most when two values, like the data and the `doc_id`, are used side by side.
+
+**A gap: `GET /contacts` doesn't return IDs.** TinyDB keeps the ID outside the stored data, as `.doc_id`, so `db.all()` returns `[{"name": "Ana", "email": "ana@mail.com"}]` with no `id`. A client can't then ask for, update or delete a specific contact.
+
+**Planned fix:**
+
+```python
+@app.get("/contacts")
+def get_contacts():
+    return [{"id": doc.doc_id, **doc} for doc in db.all()]
+```
+
+**Interview Q: Why should every resource in an API response include its ID?**
+The ID is how clients refer to the resource in later requests, such as `GET /contacts/1` or `DELETE /contacts/1`. Without it, a client can only list the data, not work with one item.
+
+---
+
+### 14. `def` endpoints and TinyDB's thread safety
+
+FastAPI runs a plain `def` endpoint in a **thread pool**, so several requests can run at the same time, each in its own thread. An `async def` endpoint runs on the event loop instead, and must not block it with slow calls.
+
+My app opens TinyDB once, at module level, and every request shares that one `db` object. TinyDB is **not thread-safe**: it reads and rewrites the whole JSON file, so two simultaneous writes can lose data or corrupt the file.
+
+**Interview Q: Is this API ready for production?**
+No. It's fine for learning and for a single user. For real traffic, I'd use a database built for concurrent access, such as SQLite or PostgreSQL, or at least protect TinyDB writes with a lock. I'd also add IDs to the list response, `GET`/`DELETE` by ID with a `404` when the ID doesn't exist, and a check for duplicate emails.
+
+**Interview Q: When should an endpoint be `def`, and when `async def`?**
+Use `async def` when the endpoint awaits async libraries, such as an async database driver or HTTP client. Use plain `def` when it calls blocking code, like TinyDB's file access, so FastAPI runs it in a thread instead of blocking the event loop for every other request.
+
+---
+
 ## Python project setup
 
-### 10. `def main()` and `if __name__ == "__main__"`
+### 15. `def main()` and `if __name__ == "__main__"`
 
 ```python
 def main():
@@ -270,11 +437,11 @@ if __name__ == "__main__":
 Python sets `__name__` to `"__main__"` when you run the file directly, and to the module's name (here `"store_data.main"`) when the file is imported.
 
 **Interview Q: What does `if __name__ == "__main__"` do?**
-It runs `main()` only when the file is run directly, not when another file imports it. Without it, importing the module would also run the script, such as inserting into the database. Putting the code in a `main()` function also lets other tools call it, like the `uv run start` command in concept 11.
+It runs `main()` only when the file is run directly, not when another file imports it. Without it, importing the module would also run the script, such as inserting into the database. Putting the code in a `main()` function also lets other tools call it, like the `uv run start` command in concept 16.
 
 ---
 
-### 11. `pyproject.toml` scripts with uv: `uv run start`
+### 16. `pyproject.toml` scripts with uv: `uv run start`
 
 `[project.scripts]` defines commands. `start = "store_data.main:main"` means: in the `store_data` package, open `main.py` and call its `main` function.
 
