@@ -1,9 +1,10 @@
 # Interview Notes: Next.js Rendering and Config
 
-> Every snippet is from my project (StackMeet, a developer events app: Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5), shortened where needed.
+> **Source:** project, StackMeet, a developer events app (November 2026): Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5. Every snippet is from it, shortened where needed.
+> **Only new knowledge.** Builds on: the *Talent Pipeline Tracker* and *Magic Gourd* notes (frontend), which cover `URLSearchParams`, `useRef` for DOM nodes, Zod vs TypeScript types, `useId`, handling a fetch 404 and closing a modal on a backdrop click.
 > Snippets marked **Planned fix** show the fix I would make. They aren't in the project yet.
 > For each concept: what it is, the project code, and a likely interview question.
-> Other notes from this project: [Next.js API and server code](../backend/nextjs-api-from-StackMeet.md), [Authentication and authorization](../auth/auth-from-StackMeet.md) and [MongoDB and Mongoose](../databases/mongodb-mongoose-from-StackMeet.md).
+> Other notes from this project: [Next.js API and server code](../backend/project-stackmeet.md), [Authentication and authorization](../auth/project-stackmeet.md) and [MongoDB and Mongoose](../databases/project-stackmeet-mongodb.md).
 
 ## Contents
 
@@ -125,7 +126,7 @@ const clean = (value?: string) => value?.trim().toLowerCase().replace(/^#/, "") 
 | `.replace(/^#/, "")` | Regex: `^` is "start of string", so only a **leading** `#` is removed | `"#ai"` → `"ai"`, `"c#"` stays `"c#"` |
 | `?? ""` | Nullish coalescing: if the result is `undefined`, use `""` | `clean(undefined)` → `""` |
 
-Always returning a string means the rest of the code never has to check for `undefined`. (`?.` and `??` are covered in more depth in [Talent Pipeline notes #10](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#10-optional-chaining-and-nullish-coalescing).)
+Always returning a string means the rest of the code never has to check for `undefined`. (`?.` and `??` are covered in more depth in [Talent Pipeline notes #10](project-talent-pipeline-tracker.md#10-optional-chaining-and-nullish-coalescing).)
 
 **Step 2: each filter is a boolean built with `||`, and the results are combined with `&&`.**
 
@@ -176,7 +177,7 @@ export const firstParam = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value; // string | undefined
 ```
 
-`Array.isArray` is a type guard. In the `true` branch TypeScript knows `value` is `string[]`, and in the other branch it's `string | undefined`. That's type narrowing, also covered in [Talent Pipeline notes #4](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#4-type-narrowing).
+`Array.isArray` is a type guard. In the `true` branch TypeScript knows `value` is `string[]`, and in the other branch it's `string | undefined`. That's type narrowing, also covered in [Talent Pipeline notes #4](project-talent-pipeline-tracker.md#4-type-narrowing).
 
 **Interview Q:** *How would you combine several optional search filters?*
 
@@ -263,7 +264,7 @@ It's the UTC date. Near midnight it can be a day ahead of or behind the user's l
 
 ### 5. Filter pills as links: `URLSearchParams`, `?mode=` and `aria-current`
 
-`ModeFilter` shows four pills: **All**, **Online**, **In person**, **Hybrid**. The key idea: **the component doesn't filter anything.** Each pill is a `<Link>` to a URL with `?mode=` set. The page reads `searchParams` and runs `filterEvents` (#3). Because the choice lives in the URL, it survives a refresh, works with the back button, can be shared, and needs no `useState`, so the component can stay a Server Component. (The general idea is in [Talent Pipeline notes #39](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#39-the-url-as-state).)
+`ModeFilter` shows four pills: **All**, **Online**, **In person**, **Hybrid**. The key idea: **the component doesn't filter anything.** Each pill is a `<Link>` to a URL with `?mode=` set. The page reads `searchParams` and runs `filterEvents` (#3). Because the choice lives in the URL, it survives a refresh, works with the back button, can be shared, and needs no `useState`, so the component can stay a Server Component. (The general idea is in [Talent Pipeline notes #39](project-talent-pipeline-tracker.md#39-the-url-as-state).)
 
 ```
 click "Online" → /?q=React&mode=online#events → page reads searchParams → filterEvents → online events shown
@@ -282,7 +283,7 @@ const OPTIONS: { value?: EventMode; label: string }[] = [
 
 `FORMAT_LABELS.in-person` would be read as `FORMAT_LABELS.in - person` (a subtraction), so a key with a hyphen needs bracket notation. Taking the labels from `FORMAT_LABELS` keeps the pill text the same as the badge on each event card.
 
-**The props.** The component needs the current search (`q`, `where`) plus the current `mode`. `&` is an intersection type: it combines both types into one ([Talent Pipeline notes #9](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#9-intersection-types-)).
+**The props.** The component needs the current search (`q`, `where`) plus the current `mode`. `&` is an intersection type: it combines both types into one ([Talent Pipeline notes #9](project-talent-pipeline-tracker.md#9-intersection-types-)).
 
 ```tsx
 type ModeFilterProps = EventSearch & { mode?: EventMode };
@@ -301,7 +302,7 @@ if (value) params.set("mode", value);   // "All" has no value, so ?mode= is drop
 const query = params.toString();        // "q=React&where=New+York&mode=online"
 ```
 
-`URLSearchParams` also encodes values for you: the space in `New York` becomes `+`, and `&` or `#` inside a value can't break the URL. That's safer than building `"?q=" + q` by hand ([Talent Pipeline notes #17](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#17-urlsearchparams-and-encodeuricomponent)).
+`URLSearchParams` also encodes values for you: the space in `New York` becomes `+`, and `&` or `#` inside a value can't break the URL. That's safer than building `"?q=" + q` by hand ([Talent Pipeline notes #17](project-talent-pipeline-tracker.md#17-urlsearchparams-and-encodeuricomponent)).
 
 **Which pill is selected.** Compare the option's value with the current mode:
 
@@ -350,10 +351,6 @@ const mode = isEventMode(raw) ? raw : undefined; // anything unknown means "All"
 **Interview Q:** *Why make filters links instead of buttons with `useState`?*
 
 The URL becomes the single source of truth. Filters survive a refresh, the back button works, and the link can be shared. The server can read `searchParams` and filter before rendering, and the component needs no client JavaScript.
-
-**Interview Q:** *Why build the query with `URLSearchParams` instead of string concatenation?*
-
-It encodes special characters (spaces, `&`, `#`, `=`) correctly, and it's easy to add only the params that have values, so the other filters are kept.
 
 **Interview Q:** *TypeScript says `mode` is `EventMode`. Why validate it?*
 
@@ -431,7 +428,7 @@ export default function Page({ searchParams }: { searchParams: Promise<HomeSearc
 }
 ```
 
-**The Server Component.** It's an `async` component with no `"use client"`, so it runs only on the server. It calls a data function directly, with no URL and no `fetch` ([API notes #7](../backend/nextjs-api-from-StackMeet.md#7-import-server-only-and-the-data-access-layer)). A failed query logs on the server and shows an empty list instead of breaking the page.
+**The Server Component.** It's an `async` component with no `"use client"`, so it runs only on the server. It calls a data function directly, with no URL and no `fetch` ([API notes #7](../backend/project-stackmeet.md#7-import-server-only-and-the-data-access-layer)). A failed query logs on the server and shows an empty list instead of breaking the page.
 
 ```tsx
 // components/home/NextUp.tsx
@@ -539,9 +536,9 @@ A redirect sends the browser to a new URL with a 3xx response. A rewrite serves 
 
 ### 9. `useDropdownMenu`: click or tap outside, a close button, focus and arrow keys in a custom hook
 
-The account menu's behavior lives in a [custom hook](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#18-custom-hooks), and the component keeps only the markup. The hook file has no `"use client"` of its own, because it's only imported by a component that does.
+The account menu's behavior lives in a [custom hook](project-talent-pipeline-tracker.md#18-custom-hooks), and the component keeps only the markup. The hook file has no `"use client"` of its own, because it's only imported by a component that does.
 
-**The state and the refs.** `isOpen` changes what's on screen, so it's state. The three refs only point at DOM elements, and the render output doesn't depend on them, so they don't need to trigger a re-render ([`useRef` vs `useState`](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#22-useref-vs-usestate)).
+**The state and the refs.** `isOpen` changes what's on screen, so it's state. The three refs only point at DOM elements, and the render output doesn't depend on them, so they don't need to trigger a re-render ([`useRef` vs `useState`](project-talent-pipeline-tracker.md#22-useref-vs-usestate)).
 
 ```ts
 // hooks/useDropdownMenu.ts
@@ -631,7 +628,7 @@ Adding `all.length` matters because JavaScript's `%` keeps the sign of the left 
 
 **Known edge case:** if focus isn't on an item, `indexOf` returns `-1`. ArrowDown still lands on the first item, but ArrowUp gives `(-1 - 1 + 3) % 3 = 1`, the second-to-last item rather than the last.
 
-**Registering and removing the listeners.** The cleanup runs when the menu closes and when the component unmounts ([effect cleanup](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#20-useeffect-cleanup-and-dependency-arrays)). `removeEventListener` only works when given the same function that was added, which is why the handlers are named variables instead of inline arrow functions.
+**Registering and removing the listeners.** The cleanup runs when the menu closes and when the component unmounts ([effect cleanup](project-talent-pipeline-tracker.md#20-useeffect-cleanup-and-dependency-arrays)). `removeEventListener` only works when given the same function that was added, which is why the handlers are named variables instead of inline arrow functions.
 
 ```ts
 document.addEventListener("pointerup", handlePointerUp);
@@ -642,7 +639,7 @@ return () => {
 };
 ```
 
-**What the hook hands back.** The component gets values and actions, and never touches `setIsOpen`. `toggle` uses a [functional update](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#19-usestate-and-functional-updates) so it always flips the latest value. `close` is for the menu links, which navigate away, so focus doesn't need to go anywhere. `dismiss` is for the ✕, which stays on the page, so focus goes back to the button.
+**What the hook hands back.** The component gets values and actions, and never touches `setIsOpen`. `toggle` uses a [functional update](project-talent-pipeline-tracker.md#19-usestate-and-functional-updates) so it always flips the latest value. `close` is for the menu links, which navigate away, so focus doesn't need to go anywhere. `dismiss` is for the ✕, which stays on the page, so focus goes back to the button.
 
 ```ts
 return {
@@ -668,10 +665,6 @@ Put a ref on the element, listen on `document`, and check `ref.current.contains(
 
 If it closes on `pointerdown` outside, the touch that starts a scroll triggers it, because a scroll and a tap begin with the same `pointerdown`. They differ at the end: a tap fires `pointerup`, and a scroll fires `pointercancel` once the browser takes over. Closing on `pointerup` keeps the menu open during a scroll and still closes it on a tap.
 
-**Interview Q:** *Why store a DOM element in `useRef` instead of `useState`?*
-
-Changing a ref doesn't cause a re-render, and the element is only needed to call methods like `.focus()`. Keeping it in state would add renders for no visible change.
-
 **Interview Q:** *Why can you call `.focus()` on the menu inside `useEffect`?*
 
 The effect runs after React has committed the update to the DOM, so the menu exists and the ref is attached. During render it wouldn't exist yet.
@@ -694,9 +687,9 @@ Focus moves into the menu when it opens, arrow keys move between items, and Esca
 
 ### 10. `AuthPanel`: one form for two tabs, a typed input wrapper, and an auth check first
 
-Sign in and Create account are one form. The component only renders: the tab state and submit logic come from `useAuthForm` ([auth notes #7](../auth/auth-from-StackMeet.md)).
+Sign in and Create account are one form. The component only renders: the tab state and submit logic come from `useAuthForm` ([auth notes #7](../auth/project-stackmeet.md)).
 
-**One piece of state drives the screen.** Only `mode` is stored. `isSignUp` and `copy` are worked out from it on each render, so they can't get out of sync ([derived values](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#24-derived-values-instead-of-state)).
+**One piece of state drives the screen.** Only `mode` is stored. `isSignUp` and `copy` are worked out from it on each render, so they can't get out of sync ([derived values](project-talent-pipeline-tracker.md#24-derived-values-instead-of-state)).
 
 ```tsx
 // components/auth/AuthPanel.tsx
@@ -818,7 +811,7 @@ export function useAuthForm(initialMode: AuthMode = "sign-in") {
   const [mode, setMode] = useState<AuthMode>(initialMode);
 ```
 
-**The URL sets the first tab only.** After that, clicking a tab calls `setMode` and the URL stays the same. That's a deliberate difference from the [URL as state](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#39-the-url-as-state) pattern used by the home filters, where the URL is the single source of truth. Which tab is showing doesn't need to survive a refresh or be shared, so plain state is enough.
+**The URL sets the first tab only.** After that, clicking a tab calls `setMode` and the URL stays the same. That's a deliberate difference from the [URL as state](project-talent-pipeline-tracker.md#39-the-url-as-state) pattern used by the home filters, where the URL is the single source of truth. Which tab is showing doesn't need to survive a refresh or be shared, so plain state is enough.
 
 **Why the component needs a `key`.** `useState` reads its starting value only the first time a component mounts. Going from `?tab=create` to `/auth/sign-in` through the navbar changes the prop, but React keeps the same component and its old state, so the Create account tab would stay open. A different `key` tells React it's a new component, so the state starts over.
 
@@ -872,7 +865,7 @@ Keep the route and redirect it to the new location. Use a temporary redirect (30
 
 ### 11. Create event: a multi-step form with React Hook Form and Zod
 
-**The main idea.** Creating an event is one form shown in three steps. React Hook Form holds every value in one place, a separate Zod schema checks each step, and the last step sends everything to the server as `FormData`. The component only renders. The behavior lives in a [custom hook](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#18-custom-hooks), and the rules live in a plain file in `lib/`.
+**The main idea.** Creating an event is one form shown in three steps. React Hook Form holds every value in one place, a separate Zod schema checks each step, and the last step sends everything to the server as `FormData`. The component only renders. The behavior lives in a [custom hook](project-talent-pipeline-tracker.md#18-custom-hooks), and the rules live in a plain file in `lib/`.
 
 ```text
 proxy.ts checks the session
@@ -884,7 +877,7 @@ proxy.ts checks the session
   → success toast, form resets
 ```
 
-The sign-in check is covered in [auth notes #8](../auth/auth-from-StackMeet.md), and the image upload in [API notes #3](../backend/nextjs-api-from-StackMeet.md).
+The sign-in check is covered in [auth notes #8](../auth/project-stackmeet.md), and the image upload in [API notes #3](../backend/project-stackmeet.md).
 
 **Who does what.** The hook connects five separate tools, and each has one job.
 
@@ -1024,7 +1017,7 @@ const handleKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
 };
 ```
 
-**A double-click can't publish either.** Publish appears exactly where Continue was, so the second click of a double-click on Continue would land on Publish. The hook records when the last step was reached and ignores a submit in the next 500 ms. The time is in a [ref](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#22-useref-vs-usestate) because only the handler reads it, and nothing on screen depends on it.
+**A double-click can't publish either.** Publish appears exactly where Continue was, so the second click of a double-click on Continue would land on Publish. The hook records when the last step was reached and ignores a submit in the next 500 ms. The time is in a [ref](project-talent-pipeline-tracker.md#22-useref-vs-usestate) because only the handler reads it, and nothing on screen depends on it.
 
 ```ts
 const reachedLastStepAt = useRef(0);
@@ -1266,7 +1259,7 @@ const ROW_CLASSES = "grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4";
 
 **Interview Q:** *Why is React Hook Form fast compared to keeping each field in `useState`?*
 
-It keeps inputs uncontrolled and reads their values through refs, so typing doesn't re-render the whole form. [Controlled vs uncontrolled](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#60-controlled-vs-uncontrolled-components-lifting-state-up) is the underlying idea.
+It keeps inputs uncontrolled and reads their values through refs, so typing doesn't re-render the whole form. [Controlled vs uncontrolled](project-talent-pipeline-tracker.md#60-controlled-vs-uncontrolled-components-lifting-state-up) is the underlying idea.
 
 **Interview Q:** *Why keep the tag being typed in `useState` instead of in the form?*
 
@@ -1651,10 +1644,6 @@ type In = z.input<typeof length>;       // string
 type Out = z.output<typeof length>;     // number
 ```
 
-**Interview Q:** *What does Zod give you that TypeScript doesn't?*
-
-TypeScript's types are erased at compile time, so it can't check data arriving at runtime, such as form input or an API response. Zod validates that data, and `z.infer` turns the same schema into a static type.
-
 **Interview Q:** *What's the difference between `parse` and `safeParse`?*
 
 `parse` returns the data or throws a `ZodError`. `safeParse` never throws for invalid data and returns `{ success, data }` or `{ success, error }`. I use `safeParse` for user input, where failure is normal.
@@ -1784,9 +1773,9 @@ async function getEvent() {
 // return type: Promise<{ title: string }>
 ```
 
-**Why this component can be `async`.** It's a Server Component: there's no `"use client"`, so it runs only on the server. Server Components can be `async` and `await` data while rendering, and here they call `getEventBySlug` from the `server-only` data layer directly, so the database credentials never reach the browser ([API notes #7](../backend/nextjs-api-from-StackMeet.md#7-import-server-only-and-the-data-access-layer)). Client Components can't be `async`, and Server Components can't use `useState` or `useEffect`. `BookForm` needs state and a submit handler, so it's a Client Component that this Server Component renders.
+**Why this component can be `async`.** It's a Server Component: there's no `"use client"`, so it runs only on the server. Server Components can be `async` and `await` data while rendering, and here they call `getEventBySlug` from the `server-only` data layer directly, so the database credentials never reach the browser ([API notes #7](../backend/project-stackmeet.md#7-import-server-only-and-the-data-access-layer)). Client Components can't be `async`, and Server Components can't use `useState` or `useEffect`. `BookForm` needs state and a submit handler, so it's a Client Component that this Server Component renders.
 
-**`Promise.all`: one wait instead of two.** The event has to load first, because the other two queries need its `_id` and `tags`. Those two don't depend on each other, so they start together, and the wait is about as long as the slower one instead of both added up ([Talent Pipeline notes #47](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#47-promises-and-promiset)).
+**`Promise.all`: one wait instead of two.** The event has to load first, because the other two queries need its `_id` and `tags`. Those two don't depend on each other, so they start together, and the wait is about as long as the slower one instead of both added up ([Talent Pipeline notes #47](project-talent-pipeline-tracker.md#47-promises-and-promiset)).
 
 ```text
 getEventBySlug ──▶ getSimilarEvents ─┐
@@ -1886,10 +1875,6 @@ const EventDetailsContent = async ({ params }: EventPageProps): Promise<ReactEle
 | Still loading | `<Suspense>` or `loading.tsx` (a route-level Suspense boundary) |
 | The thing doesn't exist | `notFound()` → `not-found.tsx` |
 | Something broke | a thrown error → `error.tsx` |
-
-**Interview Q:** *What does an `async` function return?*
-
-Always a Promise, even when the body returns a plain value. The caller gets the value with `await` or `.then()`.
 
 **Interview Q:** *Why can a Server Component be `async` and a Client Component can't?*
 
@@ -2253,7 +2238,7 @@ On the My events page, "Delete" (an event you host) and "Cancel spot" (an event 
 
 Data goes both ways: the button gives the hook its **settings** (which request, which messages), and the hook gives back **state and handlers**, which the button passes to the dialog as props.
 
-**The hook: settings in, state and handlers out.** The request is passed as a *function*, not a URL, so the hook doesn't need to know what it's deleting, and nothing is sent until `confirm` calls it. It's a [custom hook](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#18-custom-hooks) because it uses other hooks (`useRef`, `useState`, `useRouter`).
+**The hook: settings in, state and handlers out.** The request is passed as a *function*, not a URL, so the hook doesn't need to know what it's deleting, and nothing is sent until `confirm` calls it. It's a [custom hook](project-talent-pipeline-tracker.md#18-custom-hooks) because it uses other hooks (`useRef`, `useState`, `useRouter`).
 
 ```ts
 // hooks/useConfirmDialog.ts
@@ -2277,7 +2262,7 @@ export function useConfirmDialog({ request, successMessage, errorMessage }: Conf
 
 `dialogRef` is a ref, not state, because opening the dialog is a call on the DOM element (`showModal()`), not something React renders. `isPending` is state, because it changes what's on screen: the buttons are disabled and the label reads "Deleting...".
 
-**Sending the request.** [`fetch` doesn't reject on a 4xx or 5xx](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#14-fetch-does-not-reject-on-http-errors), so `response.ok` is checked by hand. The `catch` only handles a network failure. [`finally`](./typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#13-asyncawait-with-trycatchfinally) resets `isPending` on every path, so the buttons can never stay disabled.
+**Sending the request.** [`fetch` doesn't reject on a 4xx or 5xx](project-talent-pipeline-tracker.md#14-fetch-does-not-reject-on-http-errors), so `response.ok` is checked by hand. The `catch` only handles a network failure. [`finally`](project-talent-pipeline-tracker.md#13-asyncawait-with-trycatchfinally) resets `isPending` on every path, so the buttons can never stay disabled.
 
 ```ts
 const confirm = async () => {
@@ -2310,7 +2295,7 @@ const handleBackdropClick = (e: MouseEvent<HTMLDialogElement>) => {
 };
 ```
 
-**The dialog: markup only.** It has no state and no hooks. The body text comes in as `children`, typed `ReactNode`, so each caller can pass plain text, a number and JSX together. The native `<dialog>` already handles Esc, keeps focus inside and returns it to the button on close ([native `<dialog>` basics](./react-nextjs-css-from-Magic-Gourd-Portfolio.md#1-native-dialog-with-useref-a-modal-without-a-library)).
+**The dialog: markup only.** It has no state and no hooks. The body text comes in as `children`, typed `ReactNode`, so each caller can pass plain text, a number and JSX together. The native `<dialog>` already handles Esc, keeps focus inside and returns it to the button on close ([native `<dialog>` basics](project-magic-gourd-portfolio.md#1-native-dialog-with-useref-a-modal-without-a-library)).
 
 ```tsx
 // components/my-events/ConfirmDialog.tsx (shortened)
@@ -2401,10 +2386,6 @@ Move state, effects and handlers into a custom hook, and keep the component to m
 
 The hook stays generic: it doesn't know or care what it's deleting, or which method and headers it uses. Wrapping it in a function also delays it, so nothing is sent until the user confirms.
 
-**Interview Q:** *Does `fetch` throw when the server returns a 404 or 500?*
-
-No. It only rejects on a network failure. A 4xx or 5xx resolves normally with `response.ok` set to `false`, so you have to check it yourself.
-
 **Interview Q:** *What does `router.refresh()` do in the App Router?*
 
 It asks the server to render the current route again and merges the new Server Component output into the page, without a full reload and without losing client state such as input values. It's useful after a change made through an API route, so the page shows fresh data.
@@ -2412,14 +2393,6 @@ It asks the server to render the current route again and merges the new Server C
 **Interview Q:** *Can a Server Component pass an `onClick` handler to a Client Component?*
 
 No. Props crossing from server to client must be serializable, like strings, numbers, plain objects and arrays. Functions can't be sent. The exception is a Server Action, which is passed as a reference to a server endpoint. Otherwise, define the handler inside the Client Component.
-
-**Interview Q:** *Why use `useId` instead of a hardcoded or random id?*
-
-A hardcoded id repeats when the component is rendered more than once, and ids must be unique on the page. A random id like `Math.random()` gives different values on the server and in the browser, which causes a hydration mismatch. `useId` is unique per component instance and the same in both renders.
-
-**Interview Q:** *How do you close a modal when the user clicks the backdrop?*
-
-If the backdrop is the dialog element itself and the content is a child, compare `e.target === e.currentTarget` in the dialog's click handler. They're equal only when the click landed directly on the backdrop, not on the content inside it.
 
 **Interview Q:** *Why put the dialog's body in `children` instead of a `body: string` prop?*
 

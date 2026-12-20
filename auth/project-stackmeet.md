@@ -1,9 +1,10 @@
 # Interview Notes: Authentication and Authorization
 
-> Every snippet is from my project (StackMeet, a developer events app: Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5), shortened where needed.
+> **Source:** project, StackMeet, a developer events app (November 2026): Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5. Every snippet is from it, shortened where needed.
+> **Only new knowledge.** Builds on: the *Talent Pipeline Tracker* and *Magic Gourd* notes (frontend), which cover handling a fetch 500 and controlled vs uncontrolled inputs.
 > Snippets marked **Planned fix** show the fix I would make. They aren't in the project yet.
 > For each concept: what it is, the project code, and a likely interview question.
-> Other notes from this project: [Next.js API and server code](../backend/nextjs-api-from-StackMeet.md), [Next.js rendering and config](../frontend/nextjs-from-StackMeet.md) and [MongoDB and Mongoose](../databases/mongodb-mongoose-from-StackMeet.md).
+> Other notes from this project: [Next.js API and server code](../backend/project-stackmeet.md), [Next.js rendering and config](../frontend/project-stackmeet.md) and [MongoDB and Mongoose](../databases/project-stackmeet-mongodb.md).
 
 ## Contents
 
@@ -513,18 +514,6 @@ By default it navigates after the attempt. With `false` you get the result back,
 **Interview Q:** *Why call `router.refresh()` after signing in?*
 
 Layouts keep their rendered output across client navigations, so a Server Component like the navbar would still show the signed-out state. `refresh` fetches fresh Server Component output without losing client state.
-
-**Interview Q:** *Does `fetch` throw on a 500 response?*
-
-No. It only rejects when the request can't complete, such as a network failure. HTTP errors resolve normally, so check `res.ok`.
-
-**Interview Q:** *Why show one message for a wrong email or a wrong password?*
-
-Different messages would let someone test which emails are registered, which is called user enumeration.
-
-**Interview Q:** *Controlled vs uncontrolled inputs?*
-
-A controlled input keeps its value in React state and re-renders on each keystroke, which suits live validation. An uncontrolled input keeps its value in the DOM and you read it when needed, which is simpler for a form that's only read on submit.
 
 **Interview Q:** *Where should you turn off a loading state after a request?*
 

@@ -4,21 +4,31 @@ Personal interview prep notes: key concepts in TypeScript, React, Next.js, Pytho
 
 ## Subjects
 
+Within each subject, files are listed oldest first.
+
 | Subject | Notes |
 |---|---|
-| Frontend | [TypeScript, React, Next.js (Talent Pipeline Tracker)](frontend/typescript-react-nextjs-from-Talent-Pipeline-Tracker.md)<br>[React, Next.js, CSS animation, web performance (Magic Gourd portfolio)](frontend/react-nextjs-css-from-Magic-Gourd-Portfolio.md)<br>[Next.js rendering and config, `satisfies` (StackMeet)](frontend/nextjs-from-StackMeet.md) |
-| Backend | [Next.js API and server code (StackMeet)](backend/nextjs-api-from-StackMeet.md)<br>[FastAPI with Pydantic and TinyDB (4Geeks: Storing Data in Light Databases)](databases/tinydb-pydantic-from-4Geeks-Storing-Data.md#fastapi-with-tinydb) |
-| Authentication | [Authentication and authorization (StackMeet)](auth/auth-from-StackMeet.md) |
-| Python | [Pydantic validation, `if __name__ == "__main__"`, uv scripts (4Geeks: Storing Data in Light Databases)](databases/tinydb-pydantic-from-4Geeks-Storing-Data.md) |
-| AI | [AI agent infrastructure: memory bank, AGENTS.md, rules, skills (HealthCore AI-driven Engineering)](ai/ai-agent-infrastructure-from-HealthCore-AI-driven-Engineering.md) |
-| Databases | [MongoDB and Mongoose (StackMeet)](databases/mongodb-mongoose-from-StackMeet.md)<br>[TinyDB, Pydantic and FastAPI (4Geeks: Storing Data in Light Databases)](databases/tinydb-pydantic-from-4Geeks-Storing-Data.md) |
-| Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/telemetry-design-from-HealthCore-Telemetry-Plan.md) |
-| Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/issues-from-StackMeet.md) |
+| Frontend | [TypeScript, React, Next.js (Talent Pipeline Tracker)](frontend/project-talent-pipeline-tracker.md)<br>[React, Next.js, CSS animation, web performance (Magic Gourd portfolio)](frontend/project-magic-gourd-portfolio.md)<br>[Next.js rendering and config, `satisfies` (StackMeet)](frontend/project-stackmeet.md) |
+| Backend | [Next.js API and server code (StackMeet)](backend/project-stackmeet.md)<br>[FastAPI routes, request validation, 400 vs 422 (course: Storing Data in Light Databases)](backend/course-storing-data-in-light-databases.md)<br>[API design, data access layer, soft delete (Supplier Directory API)](backend/project-supplier-directory-api.md) |
+| Authentication | [Authentication and authorization (StackMeet)](auth/project-stackmeet.md) |
+| Python | [Pydantic validation, `if __name__ == "__main__"`, uv scripts (course: Storing Data in Light Databases)](python/course-storing-data-in-light-databases.md)<br>[`str, Enum`, Pydantic validators, `**` unpacking, type hints (Supplier Directory API)](python/project-supplier-directory-api.md) |
+| AI | [AI agent infrastructure: memory bank, AGENTS.md, rules, skills (HealthCore AI-driven Engineering)](ai/project-healthcore-ai-driven-engineering.md) |
+| Databases | [MongoDB and Mongoose (StackMeet)](databases/project-stackmeet-mongodb.md)<br>[TinyDB basics and seeders (course: Storing Data in Light Databases)](databases/course-storing-data-in-light-databases-tinydb.md)<br>[TinyDB in SQL terms, `doc_id`, list queries, optional filters (Supplier Directory API)](databases/project-supplier-directory-api-tinydb.md) |
+| Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/project-healthcore-telemetry-plan.md) |
+| Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/project-stackmeet.md) |
 
 ## Format
 
 Each concept follows the same structure:
 
 1. **What it is**: a short definition.
-2. **Code**: a real snippet from a project.
+2. **Code**: a real snippet from a project or exercise.
 3. **Interview Q**: a likely question and a short answer.
+
+## How notes are organised
+
+- **One file per source, per subject.** A source is a project or a knowledge source such as a course, article, video or set of docs. Files are named `<subject>/<type>-<source-name>.md`. The type is one of `project`, `course`, `article`, `video` or `docs`. Examples: `python/project-supplier-directory-api.md`, `python/course-storing-data-in-light-databases.md`.
+- **Database files also name the database.** Files in `databases/` end with the database used, because sources use different databases. Example: `databases/project-supplier-directory-api-tinydb.md`.
+- **Only new knowledge.** A file covers only concepts that no earlier source (by date) has covered. Each file's header has a **Source** line and a **Builds on** line naming the earlier notes it relies on.
+- **Each file stands on its own,** so it can be printed and read without the others.
+- **Printed files move to `printed/`.** A file stays editable until it is printed. Then it moves to `printed/<subject>/` with the same name, and is only edited to fix a real mistake. Nothing is printed yet.

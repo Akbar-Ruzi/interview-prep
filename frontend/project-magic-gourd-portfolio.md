@@ -1,65 +1,63 @@
 # Interview Notes: React, Next.js, CSS Animation, Web Performance
 
-> Every snippet is from my project (Magic Gourd portfolio, Next.js 15 static export, React 19, Tailwind CSS v4).
+> **Source:** project, "Magic Gourd" portfolio site (October 2026). Every snippet is from it (Next.js 15 static export, React 19, Tailwind CSS v4).
+> **Only new knowledge.** Builds on: *Talent Pipeline Tracker* (frontend), which covers `useId`, timers in effects with cleanup, functional state updates, `useRef` vs `useState`, `IntersectionObserver`, list keys, Server vs Client Components, `Link`, the Metadata API, `next/font` basics, accessible form errors, and controlled vs uncontrolled inputs.
 > For each concept: what it is, the project code, and a likely interview question.
 
 ## Contents
 
 - [React](#react)
   1. Native `<dialog>` with `useRef` (a modal without a library)
-  2. `useId` for accessible ids
-  3. A finite state machine with `useState`
-  4. Timers in effects, with cleanup
-  5. Changing `key` to remount a component (and restart its animation)
-  6. Functional state updates
-  7. `useRef` for DOM nodes and imperative browser APIs
-  8. Subscribing to browser events in `useEffect` (scroll, resize, `matchMedia`, `visibilitychange`)
-  9. `IntersectionObserver`: pause work that is off screen
-  10. Two conditions, one result: track each source separately
-  11. Content in data files, UI in components
-  12. Rendering a list, and keys in nested lists
-  13. A tiny parser that returns JSX (`**bold**` → `<strong>`)
-  14. Form validation with an object of checks, focus the first error
-  15. A honeypot field against spam bots
-  16. Accessible custom buttons (`role`, `tabIndex`, `aria-pressed`, Enter/Space)
-  17. `aria-disabled` vs `disabled`
-  18. One component, two layouts: a `preview` prop
-  19. `useLayoutEffect` vs `useEffect`: run before paint
-  20. Capture-phase listeners: run before another component's handler
+  2. A finite state machine with `useState`
+  3. Changing `key` to remount a component (and restart its animation)
+  4. When `ref.current` is set (DOM refs)
+  5. Subscribing to browser events in `useEffect` (scroll, resize, `matchMedia`, `visibilitychange`)
+  6. `IntersectionObserver`: pause work that is off screen
+  7. Two conditions, one result: track each source separately
+  8. Content in data files, UI in components
+  9. When an index `key` is fine, and keys in nested lists
+  10. A tiny parser that returns JSX (`**bold**` → `<strong>`)
+  11. Form validation with an object of checks, reading uncontrolled inputs
+  12. A honeypot field against spam bots
+  13. Accessible custom buttons (`role`, `tabIndex`, `aria-pressed`, Enter/Space)
+  14. `aria-disabled` vs `disabled`
+  15. One component, two layouts: a `preview` prop
+  16. `useLayoutEffect` vs `useEffect`: run before paint
+  17. Capture-phase listeners: run before another component's handler
 - [Next.js (App Router)](#nextjs-app-router)
-  21. Server Components by default, `"use client"` only where needed
-  22. Static export (`output: 'export'`)
-  23. `next/font`: self-hosted fonts as CSS variables (and variable fonts with `opsz`)
-  24. Metadata API
-  25. `next/link` vs a plain `<a>` (and `usePathname`)
-  26. Layouts persist across navigations, pages remount
-  27. Hydration mismatches and `suppressHydrationWarning`
+  18. Server Components by default, `"use client"` only where needed
+  19. Static export (`output: 'export'`)
+  20. `next/font`: self-hosted fonts as CSS variables (and variable fonts with `opsz`)
+  21. Metadata API
+  22. `next/link` vs a plain `<a>` (and `usePathname`)
+  23. Layouts persist across navigations, pages remount
+  24. Hydration mismatches and `suppressHydrationWarning`
 - [CSS layout and modern CSS](#css-layout-and-modern-css)
-  28. Fluid sizes with `clamp()`, `min()` and `max()`
-  29. CSS Grid: `minmax(0, 1fr)` and `min-width: 0`
-  30. Stacking contexts: `z-index` and `isolation: isolate`
-  31. `:has()`: a parent selector
-  32. Entry animations with `@starting-style` (and `:empty`)
-  33. Safe-area insets on notched phones: `env(safe-area-inset-*)`
-  34. Readable text: `text-wrap: balance` and `ch` widths
+  25. Fluid sizes with `clamp()`, `min()` and `max()`
+  26. CSS Grid: `minmax(0, 1fr)` and `min-width: 0`
+  27. Stacking contexts: `z-index` and `isolation: isolate`
+  28. `:has()`: a parent selector
+  29. Entry animations with `@starting-style` (and `:empty`)
+  30. Safe-area insets on notched phones: `env(safe-area-inset-*)`
+  31. Readable text: `text-wrap: balance` and `ch` widths
 - [CSS and animation](#css-and-animation)
-  35. Animate only `transform` and `opacity`
-  36. CSS custom properties per element: staggered animations
-  37. Playing a keyframe animation in reverse
-  38. `prefers-reduced-motion`
-  39. `transform-box: fill-box` for SVG transforms
-  40. Container query units (`cqw`)
-  41. Tailwind v4: `@theme` tokens and `@layer`
-  42. Sticky nav: `scroll-padding-top` and smooth scrolling (and doing the #section scroll yourself)
-  43. Scroll-driven animations (`animation-timeline: view()`)
+  32. Animate only `transform` and `opacity`
+  33. CSS custom properties per element: staggered animations
+  34. Playing a keyframe animation in reverse
+  35. `prefers-reduced-motion`
+  36. `transform-box: fill-box` for SVG transforms
+  37. Container query units (`cqw`)
+  38. Tailwind v4: `@theme` tokens and `@layer`
+  39. Sticky nav: `scroll-padding-top` and smooth scrolling (and doing the #section scroll yourself)
+  40. Scroll-driven animations (`animation-timeline: view()`)
 - [Browser APIs](#browser-apis)
-  44. Web Audio API: sounds without audio files
-  45. Restarting a CSS animation from JavaScript
+  41. Web Audio API: sounds without audio files
+  42. Restarting a CSS animation from JavaScript
 - [Web performance](#web-performance)
-  46. Core Web Vitals: LCP, CLS, INP
-  47. Layout shift from web fonts
-  48. Measuring before optimizing (Lighthouse, a fair comparison)
-  49. Removing an animation library
+  43. Core Web Vitals: LCP, CLS, INP
+  44. Layout shift from web fonts
+  45. Measuring before optimizing (Lighthouse, a fair comparison)
+  46. Removing an animation library
 
 ---
 
@@ -108,26 +106,11 @@ This CSS stops the page scrolling behind the open modal:
 html:has(dialog[open]) { overflow: hidden; }
 ```
 
-**Interview Q:** *How would you build an accessible modal?*
+**Interview Q:** *What does the native `<dialog>` give you with `showModal()`?*
 
 Use the native `<dialog>` with `showModal()`: it handles focus trapping, Esc, the backdrop and returning focus. Label it with `aria-labelledby`. Libraries (Radix, Headless UI) are an option when you need more control, but the native element covers most cases with zero JS weight.
 
-### 2. `useId` for accessible ids
-
-`useId()` makes an id that is unique per component instance and identical on the server and the client, so it is safe with server rendering.
-
-```jsx
-const titleId = useId();
-<dialog aria-labelledby={titleId}>
-  <h2 id={titleId}>Not ready yet</h2>
-</dialog>
-```
-
-**Interview Q:** *Why not `Math.random()` or a counter for ids?*
-
-They differ between the server render and the browser render, which causes a hydration mismatch. A hard-coded id breaks when the component is rendered twice on one page. `useId` solves both.
-
-### 3. A finite state machine with `useState`
+### 2. A finite state machine with `useState`
 
 Instead of several booleans (`isOpen`, `isAnimating`, …) that can contradict each other, keep one state with a fixed set of values. Derive everything else from it.
 
@@ -171,45 +154,7 @@ const toggle = () => {
 
 Two booleans allow four combinations, and some are impossible (`isOpen && isClosing`). A single state makes impossible states impossible, and each transition lives in one place. For bigger flows you can use `useReducer` or XState.
 
-### 4. Timers in effects, with cleanup
-
-An effect that starts a timer must clear it in the cleanup. Otherwise the timer can fire after the component unmounted, or after the state already changed.
-
-**Move on once the animation has finished.**
-
-```jsx
-// components/hero/HeroGourd.jsx: move on once the animation has finished
-useEffect(() => {
-  if (!busy) return;
-  const timer = setTimeout(() => {
-    if (state === "opening") {
-      setState("open");
-    } else {
-      setState("closed");
-      setTech(DEFAULT_TECH);
-      setPicks(0);
-    }
-  }, ANIMATION_MS);
-  return () => clearTimeout(timer);
-}, [state, busy]);
-```
-
-**Hide the success message after 3 seconds.**
-
-```jsx
-// components/contact/Contact.jsx: hide the success message after 3s
-useEffect(() => {
-  if (status !== "sent") return;
-  const timer = setTimeout(() => setStatus(""), SENT_VISIBLE_MS);
-  return () => clearTimeout(timer);  // status changed first, or the section unmounted
-}, [status]);
-```
-
-**Interview Q:** *What happens if you forget `clearTimeout`?*
-
-The callback still runs later and sets state on a component that may be gone or in a different state, which causes bugs (and in Strict Mode, effects run twice in development, so a missing cleanup shows up as double timers).
-
-### 5. Changing `key` to remount a component (and restart its animation)
+### 3. Changing `key` to remount a component (and restart its animation)
 
 When a `key` changes, React throws away the old element and mounts a new one. A fresh DOM node starts its CSS animation from the beginning. This replaces the classic "remove class, force reflow, add class" trick.
 
@@ -230,23 +175,9 @@ const [picks, setPicks] = useState(0);   // how many times a chip was clicked
 
 Change its `key`. React treats it as a different component, so all state, refs and DOM are recreated. Common uses: resetting a form when the selected user changes, or replaying an animation.
 
-### 6. Functional state updates
+### 4. When `ref.current` is set (DOM refs)
 
-When the next state depends on the previous one, pass a function.
-
-```jsx
-setPicks((count) => count + 1);
-setMessage((m) => (m + 1) % heroData.caravan.length);   // cycle through messages
-setErrors((prev) => ({ ...prev, [name]: false }));      // update one key of an object
-```
-
-**Interview Q:** *Why `setCount(c => c + 1)`?*
-
-Inside event listeners, timers and effects, the `count` variable can be stale (it is the value from the render that created the closure). The function form always receives the latest value.
-
-### 7. `useRef` for DOM nodes and imperative browser APIs
-
-Refs hold things React doesn't render: DOM nodes, observers, timers. Changing `.current` does not re-render.
+A DOM ref points at the real element only after React has put it on the page.
 
 ```jsx
 // components/hero/Caravan.jsx
@@ -267,7 +198,7 @@ useEffect(() => {
 
 After React commits the DOM, so read it in an effect or an event handler, never during render (it is `null` on the first render).
 
-### 8. Subscribing to browser events in `useEffect`
+### 5. Subscribing to browser events in `useEffect`
 
 Pattern: subscribe in the effect, run once immediately for the current state, unsubscribe in the cleanup.
 
@@ -308,7 +239,7 @@ useEffect(() => {
 
 Components also render on the server, where `window` doesn't exist. Browser-only code goes in `useEffect` (runs only in the browser, after hydration) or in event handlers.
 
-### 9. `IntersectionObserver`: pause work that is off screen
+### 6. `IntersectionObserver`: pause work that is off screen
 
 `IntersectionObserver` tells you when an element enters or leaves the viewport, without a scroll listener doing layout math on every frame.
 
@@ -332,7 +263,7 @@ CSS pauses every animation inside when `data-paused` is true:
 
 Lazy-loading images, infinite scroll, scroll-triggered animations, analytics ("was this seen?"), and pausing videos/animations off screen to save CPU and battery.
 
-### 10. Two conditions, one result: track each source separately
+### 7. Two conditions, one result: track each source separately
 
 The caravan must pause when it is off screen **or** the tab is hidden. If each event simply toggled "paused", returning to the tab would un-pause it even while it's still off screen. Keep each input, compute the output from both.
 
@@ -352,7 +283,7 @@ document.addEventListener("visibilitychange", update);
 
 The last event wins, so one condition can overwrite the other. Store the inputs and derive the result (same idea as derived state in React).
 
-### 11. Content in data files, UI in components
+### 8. Content in data files, UI in components
 
 All text lives in `src/data/<section>/*.js`; components only render it. Changing copy never touches layout code.
 
@@ -400,7 +331,7 @@ const gourdSnippets = {
 
 Easier edits, reuse (the same data feeds the home preview and the full page), testability, and it's one step from moving the content to a CMS or an API.
 
-### 12. Rendering a list, and keys in nested lists
+### 9. When an index `key` is fine, and keys in nested lists
 
 This renders a code snippet from data, with a list inside a list.
 
@@ -417,11 +348,11 @@ Index keys are fine **here** because the lines never reorder, get inserted or de
 ))}
 ```
 
-**Interview Q:** *When is `key={index}` a bug?*
+**Interview Q:** *When is `key={index}` acceptable?*
 
-When items can be reordered, inserted or removed: React matches elements by key, so state (inputs, focus, animations) ends up attached to the wrong item.
+When the list never reorders and items are never inserted or deleted in place, like the lines of one code snippet here. For lists that change (filters, sorting, deleting), use a stable id.
 
-### 13. A tiny parser that returns JSX (`**bold**` → `<strong>`)
+### 10. A tiny parser that returns JSX (`**bold**` → `<strong>`)
 
 Data text can't contain JSX, and `dangerouslySetInnerHTML` would open an XSS hole. Split the string and map pieces to elements instead.
 
@@ -438,7 +369,7 @@ const withBold = (text) =>
 
 It injects raw HTML, so any user-controlled text could run scripts (XSS). Returning React elements keeps React's automatic escaping.
 
-### 14. Form validation with an object of checks, focus the first error
+### 11. Form validation with an object of checks, reading uncontrolled inputs
 
 **The checks.** An object maps each field to its validator, in form order.
 
@@ -471,21 +402,11 @@ const handleSubmit = async (e) => {
 };
 ```
 
-Each input is wired for screen readers:
+**Interview Q:** *How do you read uncontrolled inputs on submit?*
 
-```jsx
-{
-  "aria-invalid": errors[name] || undefined,
-  "aria-describedby": errors[name] ? `e-${name}` : undefined,
-}
-{errors[name] && <small id={`e-${name}`}>{form.errors[name]}</small>}
-```
+Through the form element: `formRef.current.elements[name].value` (or `new FormData(form)`). Nothing re-renders while the user types; the values are read once, in the submit handler.
 
-**Interview Q:** *Controlled or uncontrolled inputs here?*
-
-Uncontrolled: the values are only needed on submit, so reading `form.elements` avoids a re-render on every keystroke. Controlled inputs are better when the UI reacts to each keystroke (live validation, formatting, dependent fields).
-
-### 15. A honeypot field against spam bots
+### 12. A honeypot field against spam bots
 
 A hidden field that humans never see or fill. Bots fill every field, so a value means "bot": return silently.
 
@@ -498,7 +419,7 @@ if (fields._gotcha.value) return;
 
 A honeypot field, a minimum time-to-submit, server-side rate limiting, and only then an invisible CAPTCHA (Turnstile, reCAPTCHA v3).
 
-### 16. Accessible custom buttons (`role`, `tabIndex`, `aria-pressed`, Enter/Space)
+### 13. Accessible custom buttons (`role`, `tabIndex`, `aria-pressed`, Enter/Space)
 
 The tech chips are SVG `<g>` elements, not `<button>`s, so everything a button gives for free must be added by hand.
 
@@ -522,7 +443,7 @@ The tech chips are SVG `<g>` elements, not `<button>`s, so everything a button g
 
 Focusability (`tabIndex`), the role announced to screen readers, keyboard activation (Enter and Space), and disabled semantics. Prefer a real `<button>`; when you can't (inside SVG), add all of them.
 
-### 17. `aria-disabled` vs `disabled`
+### 14. `aria-disabled` vs `disabled`
 
 | | `disabled` | `aria-disabled="true"` |
 |---|---|---|
@@ -542,7 +463,7 @@ Here the button is only busy for ~4s, and a keyboard user who just pressed it wo
 
 When the control is temporarily unavailable and focus must stay put, or when you want it discoverable (with a tooltip explaining why it's disabled).
 
-### 18. One component, two layouts: a `preview` prop
+### 15. One component, two layouts: a `preview` prop
 
 `preview` changes how many items show, the heading and the link. The home page passes it, and the full page doesn't.
 
@@ -573,7 +494,7 @@ const Experience = ({ preview = false }) => {
 
 A flag is fine while the differences are small (count, heading, a link). If the variants keep diverging, split them and share the inner pieces instead.
 
-### 19. `useLayoutEffect` vs `useEffect`: run before paint
+### 16. `useLayoutEffect` vs `useEffect`: run before paint
 
 The key difference is timing:
 - `useEffect` normally runs **after** the browser has painted the update.
@@ -603,7 +524,7 @@ useLayoutEffect(() => {
 
 When you must read layout or change the DOM before the user sees the frame (tooltips positioned from a measurement, avoiding a flash). The cost: it blocks painting until it finishes, so keep it short. It also doesn't run on the server (React warns in SSR), so only use it for browser-only work.
 
-### 20. Capture-phase listeners: run before another component's handler
+### 17. Capture-phase listeners: run before another component's handler
 
 DOM events travel **down** from `window` to the target (capture phase), then back **up** (bubble phase). React's `onClick` handlers (like the one inside `next/link`) run in the bubble phase. A listener added with `capture: true` on `window` runs first, so it can `preventDefault()` and take over.
 
@@ -635,7 +556,7 @@ window.addEventListener("click", onClick, true); // true = capture phase
 
 ## Next.js (App Router)
 
-### 21. Server Components by default, `"use client"` only where needed
+### 18. Server Components by default, `"use client"` only where needed
 
 In the App Router every component is a Server Component unless the file starts with `"use client"`. Server Components send no JavaScript to the browser.
 
@@ -655,7 +576,7 @@ In this site only 5 of 14 components are client components, each for a reason:
 
 It marks a boundary: that module and everything it imports are bundled for the browser and hydrated. It doesn't mean "render only on the client" (client components still render to HTML on the server first).
 
-### 22. Static export (`output: 'export'`)
+### 19. Static export (`output: 'export'`)
 
 Each route becomes a file (`out/index.html`, `out/experience.html`), which any static host or CDN can serve.
 
@@ -671,7 +592,7 @@ const nextConfig = {
 
 Anything that needs a Node server at request time: API routes, server actions, middleware, ISR/on-demand revalidation, cookies/headers in server components, and the built-in image optimization.
 
-### 23. `next/font`: self-hosted fonts as CSS variables (and variable fonts with `opsz`)
+### 20. `next/font`: self-hosted fonts as CSS variables (and variable fonts with `opsz`)
 
 `next/font` downloads the fonts at build time and serves them from your own domain (no request to Google, no privacy issue), preloads them, and generates a size-adjusted fallback font to reduce layout shift.
 
@@ -706,7 +627,7 @@ Gotcha I hit: with only 600 and 800 loaded, `font-bold` (700) used to *snap* to 
 
 Few weights (1–2): static files are usually smaller. Many weights, or you want an axis like `opsz` or fine-tuned weights: one variable file is simpler and often smaller in total. Either way, check what weights your CSS actually asks for.
 
-### 24. Metadata API
+### 21. Metadata API
 
 Export a `metadata` object from the root layout. A page overrides only what differs.
 
@@ -726,7 +647,7 @@ export const metadata = { title: "Experience · Akbar Ruzi" };
 
 Export `metadata` (static) or `generateMetadata` (async, from params/data) from a `layout` or `page`. Next merges them from the root down. It only works in Server Components.
 
-### 25. `next/link` vs a plain `<a>` (and `usePathname`)
+### 22. `next/link` vs a plain `<a>` (and `usePathname`)
 
 - On the home page, `#about` is a same-page jump: a plain `<a>` is enough.
 - On `/experience`, the link must go to `/#about`: `Link` swaps pages without a full reload.
@@ -741,11 +662,11 @@ const to = (hash) => (isHome ? hash : `/${hash}`);
 <Anchor href={to("#about")}>About</Anchor>
 ```
 
-**Interview Q:** *What does `next/link` add over `<a>`?*
+**Interview Q:** *When is a plain `<a>` enough in a Next.js app?*
 
-Client-side navigation (no full reload, layout state kept) and automatic prefetching of the target route when the link is visible.
+For a jump within the same page (`#about`). To reach another route (`/#about` from `/experience`), use `Link`, which swaps pages without a full reload.
 
-### 26. Layouts persist across navigations, pages remount
+### 23. Layouts persist across navigations, pages remount
 
 In the App Router, going from `/` to `/experience` swaps only the **page** inside the layout. The **layout** doesn't unmount or re-render, so components in it keep their state, refs, timers and event listeners. Put things there that must survive a page change.
 
@@ -763,7 +684,7 @@ The page transition has two halves: on the old page a click marks "leaving" (a r
 
 In a layout above the pages that change. Also useful: `template.js` is the opposite, a layout that **does** remount on every navigation.
 
-### 27. Hydration mismatches and `suppressHydrationWarning`
+### 24. Hydration mismatches and `suppressHydrationWarning`
 
 Hydration = React attaching to server-rendered HTML. If the first client render differs from the server HTML, React warns (and may re-render).
 
@@ -795,7 +716,7 @@ Render the same thing on server and client first, then update in `useEffect`; or
 
 ## CSS layout and modern CSS
 
-### 28. Fluid sizes with `clamp()`, `min()` and `max()`
+### 25. Fluid sizes with `clamp()`, `min()` and `max()`
 
 `clamp(MIN, PREFERRED, MAX)` picks the preferred value (usually viewport-based) but never goes below MIN or above MAX. One line replaces a stack of media queries, and sizes grow smoothly instead of jumping at breakpoints.
 
@@ -825,7 +746,7 @@ The same functions work inside Tailwind classes:
 
 `clamp()` with a viewport-based middle value and readable min/max bounds; better with `rem` bounds so it respects the user's font size setting.
 
-### 29. CSS Grid: `minmax(0, 1fr)` and `min-width: 0`
+### 26. CSS Grid: `minmax(0, 1fr)` and `min-width: 0`
 
 `1fr` really means `minmax(auto, 1fr)`: a column never gets narrower than its content's minimum width. One long word, URL or code line can push the column wider and cause horizontal scroll. `minmax(0, 1fr)` lets the column shrink.
 
@@ -846,7 +767,7 @@ The same problem exists for grid and flex **items**: they default to `min-width:
 
 The implicit minimum is the content's min-content width. Use `minmax(0, 1fr)`, or `min-width: 0` (`overflow: hidden` also works) on the item.
 
-### 30. Stacking contexts: `z-index` and `isolation: isolate`
+### 27. Stacking contexts: `z-index` and `isolation: isolate`
 
 `z-index` only compares elements **inside the same stacking context**. A new context starts on an element with `position` + `z-index`, `opacity` below 1, any `transform`, `filter`, or `isolation: isolate`. Children can never escape their parent's context, however big their `z-index`.
 
@@ -869,7 +790,7 @@ In this project: the sticky nav is `z-50`; the page-transition progress bar is `
 
 An ancestor created a stacking context with a lower order (often a `transform` or `opacity`), and the element can't leave it. Fix the ancestor's stacking, or use `isolation: isolate` deliberately to contain a local `z-index`.
 
-### 31. `:has()`: a parent selector
+### 28. `:has()`: a parent selector
 
 For years CSS could only style an element based on what's **above** it. `:has()` styles an element based on what's **inside** (or after) it.
 
@@ -886,7 +807,7 @@ Other common uses: `form:has(:invalid)` to style the whole form, `.card:has(img)
 
 Toggling a class on a parent when a child changed state (an open modal, a checked box, a focused field). Now CSS can watch it directly.
 
-### 32. Entry animations with `@starting-style` (and `:empty`)
+### 29. Entry animations with `@starting-style` (and `:empty`)
 
 A CSS transition needs a "before" value, but an element that has just appeared (or switched from `display: none`) has none, so it pops in. `@starting-style` gives it one: the styles it transitions **from** on its first frame. Tailwind's `starting:` variant writes it.
 
@@ -907,7 +828,7 @@ A CSS transition needs a "before" value, but an element that has just appeared (
 
 There's no rendered "before" state to transition from. Use `@starting-style` (plus `transition-behavior: allow-discrete` if you also animate `display`), or animate with `@keyframes`.
 
-### 33. Safe-area insets on notched phones: `env(safe-area-inset-*)`
+### 30. Safe-area insets on notched phones: `env(safe-area-inset-*)`
 
 On phones with a notch or rounded corners, `env(safe-area-inset-top/left/right/bottom)` gives the space the hardware covers (in landscape the notch is on a side). The second argument is the fallback for browsers and devices without it.
 
@@ -934,7 +855,7 @@ The sticky nav uses the same inset:
 
 `env(safe-area-inset-*)` in padding and positions, usually inside `max()` with your normal spacing.
 
-### 34. Readable text: `text-wrap: balance` and `ch` widths
+### 31. Readable text: `text-wrap: balance` and `ch` widths
 
 - `text-wrap: balance` makes the lines of a short block about equal length. It's meant for headings and short text (browsers limit it to a few lines). For paragraphs, `text-wrap: pretty` only avoids a lonely last word.
 - `ch` is the width of the "0" character in the current font, so `62ch` is roughly 60–75 characters per line, the comfortable reading range.
@@ -959,7 +880,7 @@ Very long lines make it hard for the eye to find the start of the next line; abo
 
 ## CSS and animation
 
-### 35. Animate only `transform` and `opacity`
+### 32. Animate only `transform` and `opacity`
 
 The browser renders in steps: style → layout → paint → composite. Changing `width`, `top` or `margin` re-runs layout for the page. `transform` and `opacity` can be handled by the compositor (often the GPU) alone, so they stay smooth at 60fps and cause no layout shift.
 
@@ -975,7 +896,7 @@ The browser renders in steps: style → layout → paint → composite. Changing
 
 `left` triggers layout and paint on every frame; `transform` only composites an already-painted layer.
 
-### 36. CSS custom properties per element: staggered animations
+### 33. CSS custom properties per element: staggered animations
 
 One keyframe rule for all chips; each element passes its own start offset and delay as CSS variables.
 
@@ -996,7 +917,7 @@ const fly = (dx, dy, d) => ({ "--dx": `${dx}px`, "--dy": `${dy}px`, "--d": `${d}
 
 A CSS custom property in `style` (`style={{ "--x": value }}`), then use `var(--x)` in CSS. Better than inline `transform` strings: the animation logic stays in CSS.
 
-### 37. Playing a keyframe animation in reverse
+### 34. Playing a keyframe animation in reverse
 
 Closing the gourd reuses the opening keyframes with `animation-direction: reverse`. The delays are mirrored with `calc()`, so the last item out goes back in first.
 
@@ -1014,7 +935,7 @@ Closing the gourd reuses the opening keyframes with `animation-direction: revers
 
 Applies the starting keyframe during the delay (`backwards`) and keeps the end keyframe after the animation (`forwards`).
 
-### 38. `prefers-reduced-motion`
+### 35. `prefers-reduced-motion`
 
 Some users get dizzy or nauseous from motion (vestibular disorders) and turn on "Reduce motion" in their OS. Respect it.
 
@@ -1047,7 +968,7 @@ Two ways to write it: `motion-reduce:` takes the animation away (opt-out), `moti
 
 Reduce: keep the content and meaning, drop large movement, parallax, auto-playing loops and smooth scrolling. Short fades are usually fine.
 
-### 39. `transform-box: fill-box` for SVG transforms
+### 36. `transform-box: fill-box` for SVG transforms
 
 In SVG, `transform-origin` is measured from the SVG's own top-left corner by default, so `rotate()` on a small shape swings it around the whole drawing. `transform-box: fill-box` makes percentages refer to the shape's own bounding box.
 
@@ -1066,7 +987,7 @@ In SVG, `transform-origin` is measured from the SVG's own top-left corner by def
 
 Its transform origin is in SVG user space (the viewport's top-left). Set `transform-box: fill-box` and a `transform-origin` relative to the element.
 
-### 40. Container query units (`cqw`)
+### 37. Container query units (`cqw`)
 
 `100vw` is the window width; the caravan walks across a card that is narrower than the window on wide screens. With `container-type: inline-size`, `100cqw` is the width of the element itself.
 
@@ -1083,7 +1004,7 @@ Its transform origin is in SVG user space (the viewport's top-left). Set `transf
 
 Media queries react to the viewport; container queries react to a parent's size, so a component adapts wherever it's placed (sidebar, grid cell, full width).
 
-### 41. Tailwind v4: `@theme` tokens and `@layer`
+### 38. Tailwind v4: `@theme` tokens and `@layer`
 
 - v4 has no `tailwind.config.js`: configuration lives in CSS.
 - An `--animate-*` token can reuse keyframes defined anywhere in the CSS: `--animate-wiggle: wiggle 0.5s ease-in-out;` gives `animate-wiggle` for the About pills from the same `@keyframes wiggle` the gourd chips already use (one animation, two places).
@@ -1109,7 +1030,7 @@ Media queries react to the viewport; container queries react to a parent's size,
 
 To control priority between groups of CSS (reset → base → components → utilities) without specificity wars or `!important`.
 
-### 42. Sticky nav: `scroll-padding-top` and smooth scrolling (and doing the #section scroll yourself)
+### 39. Sticky nav: `scroll-padding-top` and smooth scrolling (and doing the #section scroll yourself)
 
 `scroll-margin-top` on each section only fixes anchor jumps. `scroll-padding-top` on the scroll container also applies when the browser scrolls a focused element into view, so keyboard users never get a focused link hidden under the nav.
 
@@ -1160,7 +1081,7 @@ else router.push(url.pathname + url.hash, { scroll: false }); // …then scrollT
 
 A `transform` on the target or an ancestor (an entrance animation, a sticky header that shrinks), which `getBoundingClientRect` and the browser's anchor scroll both include. Measure layout with `offsetTop` / `offsetParent`, or wait until the animation has finished.
 
-### 43. Scroll-driven animations (`animation-timeline: view()`)
+### 40. Scroll-driven animations (`animation-timeline: view()`)
 
 A normal CSS animation runs on a clock (e.g. 0.5s). A scroll-driven animation runs on the **scroll position**: `view()` ties its progress to where the element is in the viewport, so scrolling forward plays it and scrolling back rewinds it. No JavaScript, no scroll listener, and the browser can run it off the main thread.
 
@@ -1194,7 +1115,7 @@ CSS: zero JS, follows the scroll exactly (also backwards), runs on the composito
 
 ## Browser APIs
 
-### 44. Web Audio API: sounds without audio files
+### 41. Web Audio API: sounds without audio files
 
 The open/close sounds are generated: an oscillator gliding in pitch, plus a burst of filtered noise, shaped by a volume envelope.
 
@@ -1235,11 +1156,11 @@ export const playOpen = () => play(cork, 0.67);   // timed to the lid coming off
 
 Autoplay policies: an `AudioContext` created without a user gesture starts `suspended`. Create or `resume()` it in response to a click or key press.
 
-### 45. Restarting a CSS animation from JavaScript
+### 42. Restarting a CSS animation from JavaScript
 
 Setting the same `animation` value again does nothing. Remove it, force the browser to apply that, then put it back.
 
-In React, changing the element's `key` (concept 5) does the same thing more declaratively.
+In React, changing the element's `key` (concept 3) does the same thing more declaratively.
 
 ```js
 // components/hero/Caravan.jsx
@@ -1257,7 +1178,7 @@ Style changes are batched until the browser next needs layout. Reading a layout 
 
 ## Web performance
 
-### 46. Core Web Vitals: LCP, CLS, INP
+### 43. Core Web Vitals: LCP, CLS, INP
 
 | Metric | Measures | Good |
 |---|---|---|
@@ -1273,7 +1194,7 @@ Ways this project avoids CLS: the gourd sits in an `aspect-ratio` box (space res
 
 Images/embeds without dimensions (set `width`/`height` or `aspect-ratio`), content inserted above existing content (reserve space), and web fonts changing text size (see next concept).
 
-### 47. Layout shift from web fonts
+### 44. Layout shift from web fonts
 
 Measured in this project: on phones the hero role pill is set in JetBrains Mono, in capitals. Until that font loads, the fallback font is wider, so the roles wrap to two lines (pill 50px tall). When the real font arrives they fit on one line (34px), and the whole hero jumps up ~17px: CLS 0.12.
 
@@ -1317,7 +1238,7 @@ How it was found: hold back the `.woff2` requests (or throttle the network hard)
 
 Flash Of Unstyled Text: the fallback shows first, then swaps to the web font. Prevent the jump with a matched fallback (`size-adjust`), preloading, and self-hosting (`next/font`), and test it with the real text: an automatic fallback is matched on average width, so all-caps or monospace text can still be much wider.
 
-### 48. Measuring before optimizing (Lighthouse, a fair comparison)
+### 45. Measuring before optimizing (Lighthouse, a fair comparison)
 
 To check whether the new animations hurt performance, I compared two commits instead of guessing:
 
@@ -1337,7 +1258,7 @@ Lessons: compare like with like (same server, same throttling), repeat runs, and
 
 Lab (Lighthouse) is a controlled, repeatable test on simulated slow hardware, which is good for comparing changes. Field data (CrUX, `web-vitals` in real browsers) shows what real users experience. Google ranks on field data.
 
-### 49. Removing an animation library
+### 46. Removing an animation library
 
 The old site used three animation libraries (`framer-motion`, `motion`, `motion-plus`), a 296 KB SVG component with ~89 animated paths, and a full-screen page transition that blocked every navigation for 1–1.5s. The redesign removed all of it; every animation is CSS keyframes. Home page First Load JS is now ~113 kB, including the interactive gourd.
 

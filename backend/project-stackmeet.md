@@ -1,9 +1,10 @@
 # Interview Notes: Next.js API and Server Code
 
-> Every snippet is from my project (StackMeet, a developer events app: Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5), shortened where needed.
+> **Source:** project, StackMeet, a developer events app (November 2026): Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5. Every snippet is from it, shortened where needed.
+> **Only new knowledge.** Builds on: the *Talent Pipeline Tracker* notes (frontend), which cover PUT vs PATCH, validating on both client and server, and why `as SomeType` doesn't check data.
 > Snippets marked **Planned fix** show the fix I would make. They aren't in the project yet.
 > For each concept: what it is, the project code, and a likely interview question.
-> Other notes from this project: [Next.js rendering and config](../frontend/nextjs-from-StackMeet.md), [Authentication and authorization](../auth/auth-from-StackMeet.md) and [MongoDB and Mongoose](../databases/mongodb-mongoose-from-StackMeet.md).
+> Other notes from this project: [Next.js rendering and config](../frontend/project-stackmeet.md), [Authentication and authorization](../auth/project-stackmeet.md) and [MongoDB and Mongoose](../databases/project-stackmeet-mongodb.md).
 
 ## Contents
 
@@ -48,9 +49,9 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) { /*
 | 409 | Conflict | Email or title already exists |
 | 500 | Server error | Unexpected failures |
 
-**Interview Q:** *What's the difference between PUT and PATCH?*
+**Interview Q:** *Which status code fits "this email is already registered"?*
 
-PUT replaces the whole resource, while PATCH changes only the fields you send.
+**409 Conflict**: the request itself is fine, but it clashes with data that already exists. 400 means the input is invalid, 401 means not signed in, and 403 means signed in but not allowed.
 
 ### 2. Server Actions and returning a result object
 
@@ -143,10 +144,6 @@ They can't be exported from this file, because a `'use server'` file can only ex
 
 Each export becomes a function the browser can call over the network, and a network call is always asynchronous. A plain value like a number or regex can't be called that way.
 
-**Interview Q:** *Why validate on both the client and the server?*
-
-Client validation gives fast feedback, but it's only for convenience, because anyone can skip it and call the server directly. Server validation is what actually protects the data.
-
 ### 5. Reading a request body: `await req.json()` and `as`
 
 This reads the JSON that the client sent and tells TypeScript what shape to expect.
@@ -183,10 +180,6 @@ const name = body.name?.trim() ?? "";
 const email = body.email?.trim().toLowerCase() ?? "";
 const password = body.password ?? "";
 ```
-
-**Interview Q:** *Does `as SignupBody` validate the request body?*
-
-No. It only changes what TypeScript believes about the value, and it's gone from the compiled JavaScript. Data from a request must be validated at runtime.
 
 **Interview Q:** *What's the difference between `as` and a type annotation?*
 
@@ -284,7 +277,7 @@ if (!EMAIL_REGEX.test(email)) {
 }
 ```
 
-Finally, check the password's length. There are two separate checks: a minimum of 8 characters, and a maximum of 64 characters and 72 bytes. bcrypt only uses the first 72 bytes, so the byte check is still needed for passwords with emoji or accented letters (see [Hashing passwords with bcrypt](../auth/auth-from-StackMeet.md)).
+Finally, check the password's length. There are two separate checks: a minimum of 8 characters, and a maximum of 64 characters and 72 bytes. bcrypt only uses the first 72 bytes, so the byte check is still needed for passwords with emoji or accented letters (see [Hashing passwords with bcrypt](../auth/project-stackmeet.md)).
 
 ```ts
 if (password.length < 8) {
@@ -310,7 +303,7 @@ if (password.length > 64 || Buffer.byteLength(password, "utf8") > 72) {
 await connectDB();
 ```
 
-**Step 4: Reject an email that's already registered.** A duplicate returns a 409 Conflict. **Known issue:** the check-then-create steps can race under simultaneous sign-ups (see [A unique index beats "check, then insert"](../databases/mongodb-mongoose-from-StackMeet.md)).
+**Step 4: Reject an email that's already registered.** A duplicate returns a 409 Conflict. **Known issue:** the check-then-create steps can race under simultaneous sign-ups (see [A unique index beats "check, then insert"](../databases/project-stackmeet-mongodb.md)).
 
 ```ts
 const existingUser = await User.findOne({ email }).lean();
@@ -552,7 +545,7 @@ const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL;
 const allEvents = (await (await fetch(`${BASE_URL}/api/events`)).json()).events ?? [];
 ```
 
-The request left the server only to come back to the same server. It cost an extra network round trip, needed the site's address to be configured correctly, lost its types, and downloaded every event just to show nine. Switching to data functions removed the need for `NEXT_PUBLIC_BASE_URL` completely. That variable also had to be set before building, because `NEXT_PUBLIC_` values are fixed at build time ([Talent Pipeline notes #46](../frontend/typescript-react-nextjs-from-Talent-Pipeline-Tracker.md#46-environment-variables-next_public_)).
+The request left the server only to come back to the same server. It cost an extra network round trip, needed the site's address to be configured correctly, lost its types, and downloaded every event just to show nine. Switching to data functions removed the need for `NEXT_PUBLIC_BASE_URL` completely. That variable also had to be set before building, because `NEXT_PUBLIC_` values are fixed at build time ([Talent Pipeline notes #46](../frontend/project-talent-pipeline-tracker.md#46-environment-variables-next_public_)).
 
 **Why the browser can use `/api/events` but the server can't.** The browser resolves a relative path against the page it's on. A Server Component isn't on a page in that sense, so `fetch` on the server needs a full URL.
 
@@ -563,10 +556,6 @@ A Server Action suits changes from your own React forms and buttons: no URL to m
 **Interview Q:** *Do Server Actions replace API routes?*
 
 No. A Server Action is tied to your React app, while an API route is a general HTTP endpoint that any client can call.
-
-**Interview Q:** *Why not fetch your own API from a Server Component?*
-
-It adds a network round trip to the same server, needs an absolute URL and loses type safety. Put the query in a shared function, then have both the page and the route call it.
 
 **Interview Q:** *Why does `fetch('/api/events')` work in the browser but not in a Server Component?*
 

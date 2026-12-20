@@ -1,8 +1,9 @@
 # Interview Notes: Issues and Fixes
 
-> Real bugs from my project (StackMeet, a developer events app: Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5), with how I found the cause and fixed it. Snippets are shortened where needed.
+> **Source:** project, StackMeet, a developer events app (November 2026): Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5. Real bugs from it, with how I found the cause and fixed it. Snippets are shortened where needed.
+> **Builds on:** nothing. These are my first issue notes.
 > For each issue: what happened, why, the fix, and likely interview questions.
-> Other notes from this project: [Next.js rendering and config](../frontend/nextjs-from-StackMeet.md), [Next.js API and server code](../backend/nextjs-api-from-StackMeet.md), [Authentication and authorization](../auth/auth-from-StackMeet.md) and [MongoDB and Mongoose](../databases/mongodb-mongoose-from-StackMeet.md).
+> Other notes from this project: [Next.js rendering and config](../frontend/project-stackmeet.md), [Next.js API and server code](../backend/project-stackmeet.md), [Authentication and authorization](../auth/project-stackmeet.md) and [MongoDB and Mongoose](../databases/project-stackmeet-mongodb.md).
 
 ## Contents
 

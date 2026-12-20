@@ -1,9 +1,10 @@
 # Interview Notes: MongoDB and Mongoose
 
-> Every snippet is from my project (StackMeet, a developer events app: Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5), shortened where needed.
+> **Source:** project, StackMeet, a developer events app (November 2026): Next.js 16, React 19, TypeScript, Mongoose 8, Auth.js v5. Every snippet is from it, shortened where needed.
+> **Only new knowledge.** Builds on: the *Talent Pipeline Tracker* notes (frontend), which cover why TypeScript types vanish at runtime and `field?` vs `field: T | undefined`.
 > Snippets marked **Planned fix** show the fix I would make. They aren't in the project yet.
 > For each concept: what it is, the project code, and a likely interview question.
-> Other notes from this project: [Next.js API and server code](../backend/nextjs-api-from-StackMeet.md), [Next.js rendering and config](../frontend/nextjs-from-StackMeet.md) and [Authentication and authorization](../auth/auth-from-StackMeet.md).
+> Other notes from this project: [Next.js API and server code](../backend/project-stackmeet.md), [Next.js rendering and config](../frontend/project-stackmeet.md) and [Authentication and authorization](../auth/project-stackmeet.md).
 
 ## Contents
 
@@ -175,10 +176,6 @@ It's a fake parameter that only declares the type of `this`. Without it, TypeScr
 **Interview Q:** *Is `this` always the document in a Mongoose validator?*
 
 No. On `save()` and `create()` it's the document. With `findOneAndUpdate` and `runValidators: true`, `this` is the query, so `this.mode` is `undefined` and a rule like this one won't apply.
-
-**Interview Q:** *TypeScript already has types, so why do you need a schema?*
-
-TypeScript types are removed at compile time, so they can't check data that arrives at runtime, such as a request body. The schema does that check before anything is saved.
 
 **Interview Q:** *Is `extends Document` the recommended way to type a Mongoose model?*
 
@@ -565,9 +562,9 @@ const BookingSchema = new Schema<IBooking>({
 });
 ```
 
-**Interview Q:** *What's the difference between `userId?: string` and `userId: string | undefined`?*
+**Interview Q:** *Why must the TypeScript type and the Mongoose schema agree on an optional field?*
 
-With `?`, the property can be left out entirely. With `| undefined`, the property must be present, although its value can be `undefined`.
+They check different things. The `?` only guides your code at compile time; the schema's missing `required` rule is what lets a document be saved without the field. Change only one, and either guest bookings fail at runtime, or the code forgets to handle the empty case.
 
 ### 11. `createBooking`: where the data actually gets saved
 
@@ -645,9 +642,9 @@ Anything can be thrown in JavaScript, not just an `Error`, so you have to check 
 
 ### 12. Building a query from optional filters: `$and`, `$or`, `$ne`, `$in`
 
-The home search has optional boxes, so the query can't be written as one fixed object. The function starts with the condition that always applies, then adds one condition for each box the user filled in. It's the database version of the array filter in [Next.js notes #3](../frontend/nextjs-from-StackMeet.md#3-search-filter-logic-normalize-input-or-inside-a-filter-and-between-filters). Filtering in the database means `limit` applies after the filters.
+The home search has optional boxes, so the query can't be written as one fixed object. The function starts with the condition that always applies, then adds one condition for each box the user filled in. It's the database version of the array filter in [Next.js notes #3](../frontend/project-stackmeet.md#3-search-filter-logic-normalize-input-or-inside-a-filter-and-between-filters). Filtering in the database means `limit` applies after the filters.
 
-**The start.** Only upcoming events ever qualify. `$gte` works on these date strings because `YYYY-MM-DD` sorts in date order ([Next.js notes #4](../frontend/nextjs-from-StackMeet.md#4-upcoming-events-compare-date-strings-sort-with-localecompare)).
+**The start.** Only upcoming events ever qualify. `$gte` works on these date strings because `YYYY-MM-DD` sorts in date order ([Next.js notes #4](../frontend/project-stackmeet.md#4-upcoming-events-compare-date-strings-sort-with-localecompare)).
 
 ```ts
 // lib/data/events.ts

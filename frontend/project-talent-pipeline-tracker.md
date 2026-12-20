@@ -1,6 +1,7 @@
 # Interview Notes: TypeScript, React, Next.js
 
-> Every snippet is from my project (Talent Pipeline Tracker, Next.js 16.4, React 19.3, TypeScript 5).
+> **Source:** project, Talent Pipeline Tracker (October 2026): Next.js 16.4, React 19.3, TypeScript 5. Every snippet is from it.
+> **Builds on:** nothing. These are my first notes, so every later file leaves out what is here.
 > For each concept: what it is, the project code, and a likely interview question.
 
 ## Contents

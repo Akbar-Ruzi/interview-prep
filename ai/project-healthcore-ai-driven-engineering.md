@@ -1,6 +1,7 @@
 # Interview Notes: AI Agent Infrastructure (memory bank, AGENTS.md, rules, skills)
 
-> Every snippet is from my project (HealthCore AI-driven Engineering: setting up a monorepo so AI coding agents can work safely in it, for a 12-clinic US/UK outpatient healthcare company).
+> **Source:** project, "HealthCore AI-driven Engineering" (December 2026): setting up a monorepo so AI coding agents can work safely in it, for a 12-clinic US/UK outpatient healthcare company.
+> **Only new knowledge.** Builds on: *HealthCore Telemetry Plan* (data engineering), which defines PHI, HIPAA and UK GDPR.
 > For each concept: what it is, the project snippet, and a likely interview question.
 
 ## Contents
@@ -42,7 +43,7 @@ Each file says what it is and where the truth lives:
 ```md
 <!-- memory-bank/projectbrief.md -->
 > **Memory bank: business context.** Read this at the start of every session (see `AGENTS.md`).
-> **Source of truth:** [`BRIEFING.md`](../BRIEFING.md). Every fact and number here comes from it.
+> **Source of truth:** `BRIEFING.md` (in the project repo). Every fact and number here comes from it.
 > If they disagree, `BRIEFING.md` wins: fix this file, never the briefing.
 ```
 
@@ -304,10 +305,7 @@ Shared types, one set of rules, and changes across apps in a single PR are the b
 
 ### 10. AI and regulated data: HIPAA, UK GDPR, no PHI in the repo
 
-- **PHI** (protected health information): health data that can be linked to a person.
-- **HIPAA**: the US law that protects PHI. **UK GDPR**: the UK law for personal data, where health data gets extra protection.
-
-HealthCore has clinics in both countries, so both apply. The project decision is simple: no real patient data in the repo.
+PHI, HIPAA and UK GDPR are defined in the Telemetry Plan notes. HealthCore has clinics in the US and the UK, so both laws apply. The project decision is simple: no real patient data in the repo.
 
 ```md
 <!-- memory-bank/techContext.md -->

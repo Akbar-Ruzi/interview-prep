@@ -1,6 +1,7 @@
 # Interview Notes: Telemetry Design and Data Pipelines
 
-> Every snippet is from my project (HealthCore Telemetry Plan: a telemetry design for a 12-clinic US/UK clinical-supply inventory system).
+> **Source:** project, HealthCore Telemetry Plan (October 2026): a telemetry design for a 12-clinic US/UK clinical-supply inventory system. Every snippet is from it.
+> **Only new knowledge.** Builds on: nothing. No earlier notes cover data engineering.
 > For each concept: what it is, the project snippet, and a likely interview question.
 
 ## Contents
