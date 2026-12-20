@@ -38,6 +38,15 @@
 | `doc_id` (`"1"`) | primary key |
 | field (`name`, `country`) | column |
 
+```
+healthcore_db.json                 ← database
+├── suppliers                      ← table (now)
+│   ├── "1": { name, country, … }  ← doc_id "1" → document
+│   └── "2": { name, country, … }
+├── users                          ← table (later, same file)
+└── profiles                       ← table (later, same file)
+```
+
 One file can hold several tables: this project keeps `suppliers` now and adds `users` later, in the same file. `TinyDB(path, indent=2)` only formats the file so people can read it.
 
 **Interview Q:** *Map TinyDB's terms to SQL terms.*
@@ -65,6 +74,16 @@ from tinydb.table import Document
 def _with_id(doc: Document) -> dict:
     """TinyDB keeps the id outside the document: add it as `id`."""
     return {"id": doc.doc_id, **doc}
+```
+
+```mermaid
+flowchart TD
+    original["<b>Original document</b><br/>{ &quot;name&quot;: &quot;MedLine&quot;, &quot;country&quot;: &quot;USA&quot; }"]
+    docid["doc.doc_id = 1"]
+    withid["_with_id(doc)"]
+    returned["<b>Returned dictionary</b><br/>{ &quot;id&quot;: 1, &quot;name&quot;: &quot;MedLine&quot;, &quot;country&quot;: &quot;USA&quot; }"]
+
+    original --> docid --> withid --> returned
 ```
 
 **Gotcha:** if a stored document ever contained its own `"id"` key, it would overwrite the real one, because the later key wins (`{"id": 1, **{"id": 999}}` gives `999`). `{**doc, "id": doc.doc_id}` is the safer order.
@@ -123,6 +142,26 @@ def list_suppliers(country: str | None = None, category: str | None = None) -> l
 | no | yes | category only |
 | yes | yes | country **AND** category |
 
+```mermaid
+flowchart TD
+    start["condition = None"]
+    c1{"country given?"}
+    setc["condition = country matches"]
+    c2{"category given?"}
+    addc["condition = category matches<br/>or condition AND category matches"]
+    c3{"condition is None?"}
+    all["suppliers.all()"]
+    search["suppliers.search(condition)"]
+
+    start --> c1
+    c1 -->|yes| setc --> c2
+    c1 -->|no| c2
+    c2 -->|yes| addc --> c3
+    c2 -->|no| c3
+    c3 -->|yes| all
+    c3 -->|no| search
+```
+
 SQL equivalent of the last row: `SELECT * FROM suppliers WHERE country = 'UK' AND 'medical_supplies' IN categories`.
 
 **Interview Q:** *How would you write one function that handles every combination of optional filters?*
@@ -139,6 +178,30 @@ def update_supplier(supplier_id: int, fields: dict) -> dict | None:
         return None                                  # the route turns this into a 404
     suppliers.update(fields, doc_ids=[supplier_id])  # changes only the given fields
     return get_supplier(supplier_id)                 # update() returns ids, not the document
+```
+
+```mermaid
+flowchart TD
+    call["update_supplier(1, { monthly_rate: 2500 })"]
+    exists{"suppliers.contains(doc_id=1)?"}
+    none["return None<br/>route sends 404"]
+    update["update only monthly_rate<br/>other fields stay the same"]
+    back["return get_supplier(1)<br/>route sends 200 with the new data"]
+
+    call --> exists
+    exists -->|no| none
+    exists -->|yes| update --> back
+```
+
+```
+Before update_supplier(1, {"monthly_rate": 2500})    After
+┌──────────────────────────┐                         ┌──────────────────────────┐
+│ id: 1                    │                         │ id: 1                    │
+│ name: MedLine            │         ───▶            │ name: MedLine            │
+│ country: USA             │                         │ country: USA             │
+│ monthly_rate: 2000       │                         │ monthly_rate: 2500       │
+└──────────────────────────┘                         └──────────────────────────┘
+                                                      only the given field changed
 ```
 
 **Interview Q:** *Why check `contains` before `update`?*

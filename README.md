@@ -25,6 +25,8 @@ Each concept follows the same structure:
 2. **Code**: a real snippet from a project or exercise.
 3. **Interview Q**: a likely question and a short answer.
 
+Where a picture helps, a concept also gets a **diagram** between the code and the question: a Mermaid flowchart for flows, layers and decisions, and a plain-text box or tree for folder layouts, file structure and before/after states.
+
 ## How notes are organised
 
 - **One file per source, per subject.** A source is a project or a knowledge source such as a course, article, video or set of docs. Files are named `<subject>/<type>-<source-name>.md`. The type is one of `project`, `course`, `article`, `video` or `docs`. Examples: `python/project-supplier-directory-api.md`, `python/course-storing-data-in-light-databases.md`.

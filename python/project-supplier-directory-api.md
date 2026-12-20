@@ -430,6 +430,30 @@ TINYDB_PATH.parent.mkdir(parents=True, exist_ok=True)
 | `mkdir(parents=True)` | also create missing parent folders |
 | `mkdir(exist_ok=True)` | no error if it already exists |
 
+`database.py` sits in `services/api/`, so the default path ends up here:
+
+```
+services/
+└── api/
+    ├── database.py              ← __file__
+    └── data/                    ← created by mkdir() if missing
+        └── healthcore_db.json   ← DEFAULT_DB_PATH (TinyDB creates the file)
+```
+
+Which path is used:
+
+```mermaid
+flowchart TD
+    start["os.getenv(&quot;TINYDB_PATH&quot;)"]
+    check{"Is an environment path provided?"}
+    env["Use environment path"]
+    default["Use DEFAULT_DB_PATH"]
+
+    start --> check
+    check -->|Yes| env
+    check -->|No| default
+```
+
 JavaScript: `process.env.TINYDB_PATH || DEFAULT_DB_PATH`.
 
 ```python

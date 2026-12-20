@@ -143,12 +143,26 @@ Backend. The frontend has separate TypeScript types for the same data, which exi
 
 Here the data access layer is `database.py`, the only module that talks to TinyDB. What's new in this project is **where validation sits** and how the layers split the work:
 
+```mermaid
+flowchart TD
+    frontend["<b>Frontend (React / Next.js)</b><br/>HTTP requests"]
+    routes["<b>FastAPI Routes</b><br/>GET, POST, PATCH, DELETE"]
+    schemas["<b>Pydantic Models</b><br/>Data validation and response schemas"]
+    dal["<b>database.py — Current file</b><br/>Database access and CRUD operations"]
+    storage["<b>TinyDB</b><br/>healthcore_db.json"]
+    t1["<b>suppliers</b><br/>Current"]
+    t2["<b>users</b><br/>Future"]
+    t3["<b>profiles</b><br/>Future"]
+
+    frontend --> routes --> schemas --> dal --> storage
+    storage --- t1
+    storage --- t2
+    storage --- t3
+
+    style dal fill:#e0ecfd,stroke:#e0ecfd
 ```
-Route layer        routers/suppliers.py   HTTP: requests, status codes
-Schema layer       models.py              Pydantic: validate the data
-Data access layer  database.py            TinyDB: store and query
-Storage            healthcore_db.json     the JSON file
-```
+
+Each layer only talks to the one below it. Swapping TinyDB for PostgreSQL replaces the bottom two boxes; the top three stay the same.
 
 ```python
 """Shared TinyDB storage for the HealthCore API. The only module that talks to TinyDB."""
@@ -166,6 +180,20 @@ suppliers = db.table("suppliers")   # later: db.table("users") in the same file
 | `supplier_exists(name, country)` | the seed script |
 
 The DAL **doesn't validate**: the route validates with Pydantic first and passes a clean, JSON-ready dict.
+
+**The most important concept:** `database.py` is a **Data Access Layer (DAL)**.
+
+```mermaid
+flowchart TD
+    route["<b>Route layer — routes/suppliers.py</b><br/>Handles HTTP requests and responses."]
+    schema["<b>Schema layer — Pydantic models</b><br/>Defines and validates the structure of data."]
+    dal["<b>Data access layer — database.py</b><br/>Handles database queries and persistence."]
+    storage["<b>Storage layer — TinyDB</b><br/>Persists data inside a JSON file."]
+
+    route --> schema --> dal --> storage
+
+    style dal fill:#e0ecfd,stroke:#e0ecfd
+```
 
 **Interview Q:** *How does a data access layer help if you later switch databases?*
 
@@ -193,6 +221,16 @@ def update_supplier(supplier_id: int, fields: dict) -> dict | None:
 ```
 
 `DELETE /suppliers/{id}` calls `update_supplier(id, {"status": "suspended"})` and returns **200** with the supplier, or **404** for an unknown id. Repeating it is safe.
+
+```
+Before DELETE /suppliers/1          After DELETE /suppliers/1
+┌──────────────────────────┐        ┌──────────────────────────┐
+│ id: 1                    │        │ id: 1                    │
+│ name: MedLine            │  ───▶  │ name: MedLine            │
+│ status: active           │        │ status: suspended        │
+└──────────────────────────┘        └──────────────────────────┘
+                                     still in the file, still visible to audits
+```
 
 | Hard delete | Soft delete (this project) |
 |---|---|
