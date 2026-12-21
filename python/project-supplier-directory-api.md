@@ -486,7 +486,7 @@ Which path is used:
 
 ```mermaid
 flowchart TD
-    start["os.getenv(&quot;TINYDB_PATH&quot;)"]
+    start["os.getenv(#quot;TINYDB_PATH#quot;)"]
     check{"Is an environment path provided?"}
     env["Use environment path"]
     default["Use DEFAULT_DB_PATH"]

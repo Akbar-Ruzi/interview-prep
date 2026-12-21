@@ -78,10 +78,10 @@ def _with_id(doc: Document) -> dict:
 
 ```mermaid
 flowchart TD
-    original["<b>Original document</b><br/>{ &quot;name&quot;: &quot;MedLine&quot;, &quot;country&quot;: &quot;USA&quot; }"]
+    original["<b>Original document</b><br/>{ #quot;name#quot;: #quot;MedLine#quot;, #quot;country#quot;: #quot;USA#quot; }"]
     docid["doc.doc_id = 1"]
     withid["_with_id(doc)"]
-    returned["<b>Returned dictionary</b><br/>{ &quot;id&quot;: 1, &quot;name&quot;: &quot;MedLine&quot;, &quot;country&quot;: &quot;USA&quot; }"]
+    returned["<b>Returned dictionary</b><br/>{ #quot;id#quot;: 1, #quot;name#quot;: #quot;MedLine#quot;, #quot;country#quot;: #quot;USA#quot; }"]
 
     original --> docid --> withid --> returned
 ```
@@ -182,13 +182,13 @@ def update_supplier(supplier_id: int, fields: dict) -> dict | None:
 
 ```mermaid
 flowchart TD
-    call["update_supplier(1, { monthly_rate: 2500 })"]
+    request["update_supplier(1, { monthly_rate: 2500 })"]
     exists{"suppliers.contains(doc_id=1)?"}
     none["return None<br/>route sends 404"]
     update["update only monthly_rate<br/>other fields stay the same"]
     back["return get_supplier(1)<br/>route sends 200 with the new data"]
 
-    call --> exists
+    request --> exists
     exists -->|no| none
     exists -->|yes| update --> back
 ```

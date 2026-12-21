@@ -356,7 +356,7 @@ Checked by running:
 flowchart TD
     req["<b>Frontend request</b><br/>GET /suppliers?country=USA"]
     val["<b>FastAPI validation</b><br/>country = Country.USA<br/>category = None"]
-    route["<b>routers/suppliers.py</b><br/>database.list_suppliers(country=&quot;USA&quot;, category=None)"]
+    route["<b>routers/suppliers.py</b><br/>database.list_suppliers(country=#quot;USA#quot;, category=None)"]
     db[("<b>database.py</b><br/>Filter and retrieve suppliers from TinyDB")]
     out["<b>SupplierOut</b><br/>Validate and serialize each supplier"]
     ok["<b>HTTP 200 OK</b><br/>Return a JSON array"]
