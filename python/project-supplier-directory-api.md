@@ -21,14 +21,15 @@
 9. `@model_validator(mode="after")`: rules across fields
 10. `field_validator` vs `model_validator`, and the order they run in
 11. `model_dump(mode="json")`: JSON-ready data for storage
-12. Gotcha: an output model inherits the input model's validators
+12. `class SupplierOut(SupplierCreate)`: model inheritance
+13. Gotcha: an output model inherits the input model's validators
 
 **General Python**
-13. `os.getenv("X") or default`, and `Path(__file__).parent`
-14. `**dict` unpacking: the later key wins
-15. A leading underscore: `_with_id`
-16. `if x:` vs `if x is not None:`
-17. Type hints aren't enforced at runtime
+14. `os.getenv("X") or default`, and `Path(__file__).parent`
+15. `**dict` unpacking: the later key wins
+16. A leading underscore: `_with_id`
+17. `if x:` vs `if x is not None:`
+18. Type hints aren't enforced at runtime
 
 Pydantic ↔ Zod cheat sheet at the end.
 
@@ -383,7 +384,43 @@ The plain dump contains enum members and `date` objects, which JSON can't store.
 
 ---
 
-### 12. Gotcha: an output model inherits the input model's validators
+### 12. `class SupplierOut(SupplierCreate)`: model inheritance
+
+The class in brackets is the **parent**. The **child** gets everything the parent has: its fields, its `model_config` and its validators. It only writes what is new.
+
+```python
+class SupplierCreate(BaseModel):         # parent: request body
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1)
+    country: Country
+    # ... 8 more fields and 2 validators
+
+
+class SupplierOut(SupplierCreate):       # child: response body
+    id: int
+    updated_at: datetime
+```
+
+```mermaid
+flowchart TD
+    parent["<b>SupplierCreate</b><br/>Parent class: request body<br/><br/>name, country, categories, monthly_rate,<br/>currency, status, compliance_agreement,<br/>contract_renewal_date, contact_email, notes<br/><br/>+ model_config<br/>+ @field_validator, @model_validator"]
+    child["<b>SupplierOut</b><br/>Child class: response body<br/><br/>Everything from SupplierCreate<br/><br/><b>+ id: int</b><br/><b>+ updated_at: datetime</b>"]
+
+    parent -->|"is inherited by"| child
+```
+
+So `SupplierOut` has 12 fields: 10 inherited and 2 of its own. The two new ones have no default, so they are required.
+
+**TypeScript comparison:** like `interface SupplierOut extends SupplierCreate`. The difference: a TypeScript interface disappears at runtime, while a Pydantic child also inherits validation that runs on real data.
+
+**Interview Q:** *What does `class SupplierOut(SupplierCreate)` do, and why use it?*
+
+It's class inheritance. `SupplierOut` gets all the fields, config and validators of `SupplierCreate`, and adds `id` and `updated_at`, which the server creates. The shared fields and rules are written once, so a change to the parent reaches both models.
+
+---
+
+### 13. Gotcha: an output model inherits the input model's validators
 
 ```python
 class SupplierOut(SupplierCreate):   # the response model
@@ -412,7 +449,7 @@ The input validators run on the output too. A rule written for raw client data (
 
 ## General Python
 
-### 13. `os.getenv("X") or default`, and `Path(__file__).parent`
+### 14. `os.getenv("X") or default`, and `Path(__file__).parent`
 
 ```python
 load_dotenv()   # reads .env into environment variables
@@ -472,7 +509,7 @@ A relative path depends on the folder you run the program **from**. `Path(__file
 
 ---
 
-### 14. `**dict` unpacking: the later key wins
+### 15. `**dict` unpacking: the later key wins
 
 `**doc` copies every key-value pair into a new dict, like JavaScript's spread `{ id, ...doc }`. When two keys have the same name, **the later one wins**:
 
@@ -489,7 +526,7 @@ The later key wins, so `data["id"]` replaces `1`. Put the value that must win la
 
 ---
 
-### 15. A leading underscore: `_with_id`
+### 16. A leading underscore: `_with_id`
 
 ```python
 def _with_id(doc: Document) -> dict:
@@ -503,7 +540,7 @@ def _with_id(doc: Document) -> dict:
 
 ---
 
-### 16. `if x:` vs `if x is not None:`
+### 17. `if x:` vs `if x is not None:`
 
 ```python
 def get_supplier(supplier_id: int) -> dict | None:
@@ -523,7 +560,7 @@ bool(Document({}, doc_id=5))   # False → would wrongly count as "not found"
 
 ---
 
-### 17. Type hints aren't enforced at runtime
+### 18. Type hints aren't enforced at runtime
 
 ```python
 # General example
