@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Supplier Directory, Lightweight Storage API" (4Geeks Academy, started December 2026).
 > **Stack:** FastAPI, Pydantic 2, TinyDB 4.9, Python 3.15.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover routes and `/docs`, request body validation, 400 vs 422, PUT vs PATCH, extra fields, returning the id, and `def` vs `async def`; the *StackMeet* backend notes, which cover what a data access layer is; the *StackMeet* frontend notes, which cover why browser validation can be bypassed; and the *Talent Pipeline Tracker* notes, which cover why a request type shouldn't reuse the response type.
-> Snippets come from `main.py`, `models.py`, `database.py` and `routers/suppliers.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> Snippets come from `main.py`, `models.py`, `database.py` and `routers/suppliers.py` in `services/api/`. The TypeScript snippet is a General example. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -17,13 +17,16 @@
 5. `APIRouter`: one file of routes per resource
 6. CORS: letting the frontend's origin call the API
 7. A full `POST` route: the life of a request
+8. `GET /suppliers`: optional query parameters
+9. `GET /suppliers/{supplier_id}`: path parameters and 404
+10. The two `PATCH` routes: rate vs status
 
 **Architecture**
-8. Validation before the data access layer, and swapping the database
-9. Soft delete: suspend instead of remove
+11. Validation before the data access layer, and swapping the database
+12. Soft delete: suspend instead of remove
 
 **Production concerns**
-10. Money as `float`
+13. Money as `float`
 
 ---
 
@@ -93,9 +96,8 @@ Each endpoint has its own job and rules: create needs every field, a rate change
 Request models check what comes **in**. `response_model` makes FastAPI check what goes **out**: it validates the return value against `SupplierOut`, drops fields the model doesn't declare, and shows the response shape in `/docs`.
 
 ```python
-# General example (the project's routes come in a later task)
-@router.patch("/suppliers/{id}/rate", response_model=SupplierOut)
-def update_rate(id: int, body: RateUpdate):
+@router.patch("/{supplier_id}/rate", response_model=SupplierOut)
+def update_rate(supplier_id: int, body: RateUpdate) -> dict:
     ...
 ```
 
@@ -176,7 +178,7 @@ app.include_router(suppliers.router)
 flowchart TD
     main["<b>main.py</b><br/>FastAPI application<br/>app = FastAPI()"]
     knowledge["<b>knowledge.py</b><br/>knowledge.router"]
-    suppliers["<b>suppliers.py</b><br/>suppliers.router<br/><br/>POST /suppliers<br/>GET and PATCH routes: planned"]
+    suppliers["<b>suppliers.py</b><br/>suppliers.router<br/><br/>POST /suppliers<br/>GET /suppliers<br/>GET /suppliers/{supplier_id}<br/>PATCH /suppliers/{supplier_id}/rate<br/>PATCH /suppliers/{supplier_id}/status"]
 
     main -->|"app.include_router(...)"| knowledge
     main -->|"app.include_router(...)"| suppliers
@@ -312,9 +314,260 @@ UTC is one reference for everyone: no time zones and no daylight-saving jumps, s
 
 ---
 
+### 8. `GET /suppliers`: optional query parameters
+
+A **query parameter** is the part of the URL after `?`, such as `?country=USA`. In FastAPI, any function parameter that isn't in the path and isn't a Pydantic model is read from the query string. A default of `None` makes it optional.
+
+```python
+@router.get("", response_model=list[SupplierOut])
+def list_suppliers(country: Country | None = None, category: Category | None = None) -> list[dict]:
+    """All suppliers, suspended ones included. Optional filters; with both, a supplier must match both.
+
+    Using the enums as parameter types makes FastAPI reject unknown values with 422.
+    """
+    return database.list_suppliers(
+        country=country.value if country else None,
+        category=category.value if category else None,
+    )
+```
+
+| Code | Meaning |
+|---|---|
+| `country` | parameter name, so the URL uses `?country=` |
+| `Country` | enum type: only `USA` or `UK` are accepted |
+| `\| None` | the parameter may be missing |
+| `= None` | default value, which makes it optional |
+| `response_model=list[SupplierOut]` | the response is a JSON **array**, and each item is checked against `SupplierOut` |
+
+Checked by running:
+
+| Request | Result |
+|---|---|
+| `/suppliers` | 200, all suppliers |
+| `/suppliers?country=USA` | 200, US suppliers |
+| `/suppliers?country=UK` | 200, UK suppliers |
+| `/suppliers?category=medical_supplies` | 200, suppliers in that category |
+| `/suppliers?country=China` | 422: `Input should be 'USA' or 'UK'` |
+| `/suppliers?category=PPE` | 422: `PPE` isn't one of the 10 categories |
+
+**Why `.value`?** FastAPI turns `"USA"` into `Country.USA`. The database layer takes plain strings, so the route passes `country.value`, which is `"USA"`.
+
+```mermaid
+flowchart TD
+    req["<b>Frontend request</b><br/>GET /suppliers?country=USA"]
+    val["<b>FastAPI validation</b><br/>country = Country.USA<br/>category = None"]
+    route["<b>routers/suppliers.py</b><br/>database.list_suppliers(country=&quot;USA&quot;, category=None)"]
+    db[("<b>database.py</b><br/>Filter and retrieve suppliers from TinyDB")]
+    out["<b>SupplierOut</b><br/>Validate and serialize each supplier"]
+    ok["<b>HTTP 200 OK</b><br/>Return a JSON array"]
+
+    req --> val --> route --> db --> out --> ok
+
+    style ok fill:#e6f5e6,stroke:#e6f5e6
+```
+
+**Two functions named `list_suppliers()`:** they live in different modules and have different jobs.
+
+| | `routers/suppliers.py` | `database.py` |
+|---|---|---|
+| Responsibility | HTTP request and response | Database operations |
+| Parameter types | `Country \| None` | `str \| None` |
+| Validation | FastAPI and enums | none: it receives clean values |
+| Accesses TinyDB directly | No | Yes |
+
+**Express comparison:** `req.query.country` is always a string or `undefined`, and you check it yourself. FastAPI reads, converts and validates it from the type hint.
+
+**Interview Q:** *How does FastAPI know whether a parameter comes from the path, the query string or the body?*
+
+From the function signature. A name that appears in the path (`{supplier_id}`) is a path parameter. A Pydantic model is the body. Any other simple type, such as `str`, `int` or an enum, is a query parameter. It's optional if it has a default.
+
+**Interview Q:** *Why type a query parameter as an enum instead of `str`?*
+
+FastAPI then rejects unknown values with a 422 before the function runs, and `/docs` shows the allowed values as a dropdown. With `str`, a typo such as `?country=usa` would just return an empty list, which looks like "no suppliers" instead of an error.
+
+---
+
+### 9. `GET /suppliers/{supplier_id}`: path parameters and 404
+
+A **path parameter** is a variable part of the URL path: `{supplier_id}` in `/suppliers/{supplier_id}`. FastAPI takes `3` from `/suppliers/3`, converts it to the type hint (`int`), and passes it to the function.
+
+```python
+@router.get("/{supplier_id}", response_model=SupplierOut)
+def get_supplier(supplier_id: int) -> dict:
+    """One supplier by id, suspended or not. 404 if the id doesn't exist."""
+    supplier = database.get_supplier(supplier_id)
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplier not found")
+    return supplier
+```
+
+Checked by running:
+
+| Request | Result |
+|---|---|
+| `GET /suppliers/1` | 200, the supplier |
+| `GET /suppliers/999` | 404: `{"detail": "Supplier not found"}` |
+| `GET /suppliers/abc` | 422: `Input should be a valid integer` |
+
+- **`raise`** stops the function, like `throw` in JavaScript, so `return supplier` never runs.
+- **`HTTPException`** is FastAPI's exception for an error response: FastAPI catches it and sends the status code, with `detail` as the JSON body.
+
+```mermaid
+flowchart TD
+    req["GET /suppliers/3"]
+    fast["<b>FastAPI</b><br/>supplier_id = 3"]
+    db[("database.get_supplier(3)")]
+    exists{"Does the supplier exist?"}
+    ok["<b>200 OK</b><br/>Return supplier"]
+    nf["<b>404 Not Found</b><br/>Raise HTTPException"]
+
+    req --> fast --> db --> exists
+    exists -->|Yes| ok
+    exists -->|No| nf
+
+    style ok fill:#e6f5e6,stroke:#e6f5e6
+    style nf fill:#fdecec,stroke:#fdecec
+```
+
+**The same route in Express:**
+
+```typescript
+// General example
+router.get("/:supplier_id", async (req, res) => {
+  const supplierId = Number(req.params.supplier_id);
+
+  const supplier = await database.getSupplier(supplierId);
+
+  if (supplier == null) {
+    return res.status(404).json({
+      detail: "Supplier not found",
+    });
+  }
+
+  return res.status(200).json(supplier);
+});
+```
+
+In Express you convert and check the id yourself: `Number("abc")` is `NaN`, not an error. FastAPI converts it, validates it and serialises the response for you.
+
+**Interview Q:** *Who decides that a missing supplier is a 404: the database layer or the route?*
+
+The route. The database layer only returns `None`, because it knows nothing about HTTP. The route turns `None` into a 404. The data layer can then be reused by code that isn't an API, such as the seed script.
+
+**Interview Q:** *What's the difference between a 404 and a 422 here?*
+
+422: the request itself is malformed, for example `abc` isn't an integer, so the function never runs. 404: the request is valid, but no supplier has that id.
+
+**Interview Q:** *Path parameter or query parameter?*
+
+A path parameter identifies **one resource**: `/suppliers/3`. Query parameters **filter or shape** a collection, and are usually optional: `/suppliers?country=UK`.
+
+---
+
+### 10. The two `PATCH` routes: rate vs status
+
+```python
+@router.patch("/{supplier_id}/rate", response_model=SupplierOut)
+def update_rate(supplier_id: int, body: RateUpdate) -> dict:
+    """Change the monthly rate. `updated_at` is renewed, because it records when the rate last changed."""
+    supplier = database.update_supplier(
+        supplier_id,
+        {"monthly_rate": body.monthly_rate, "updated_at": current_utc_timestamp()},
+    )
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplier not found")
+    return supplier
+
+
+@router.patch("/{supplier_id}/status", response_model=SupplierOut)
+def update_status(supplier_id: int, body: StatusUpdate) -> dict:
+    """Set the status to active or suspended. `updated_at` stays the same: it only tracks rate changes."""
+    supplier = database.update_supplier(supplier_id, {"status": body.status.value})
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplier not found")
+    return supplier
+```
+
+The client sends only the field it changes: `PATCH /suppliers/3/rate` with `{"monthly_rate": 2500}`, or `PATCH /suppliers/3/status` with `{"status": "suspended"}`.
+
+```mermaid
+flowchart TD
+    send["Client sends PATCH request"]
+    val["FastAPI validates RateUpdate"]
+    upd[("database.update_supplier()")]
+    exists{"Does the supplier exist?"}
+    ok["<b>Update fields</b><br/>200 OK"]
+    nf["<b>Raise exception</b><br/>404 Not Found"]
+
+    send --> val --> upd --> exists
+    exists -->|Yes| ok
+    exists -->|No| nf
+
+    style ok fill:#e6f5e6,stroke:#e6f5e6
+    style nf fill:#fdecec,stroke:#fdecec
+```
+
+The existence check and the update both happen inside `update_supplier()`. An invalid body, such as `{"monthly_rate": 0}`, is a 422 at the validation step, before the database is touched, even for an id that doesn't exist (checked by running).
+
+**Rate change:** only `monthly_rate` and `updated_at` change.
+
+```
+Before update                       After update
+┌────────────────────────┐          ┌────────────────────────┐
+│ Supplier #3            │          │ Supplier #3            │
+│ Name: MedLine          │   ───▶   │ Name: MedLine          │
+│ Rate: $2,000           │          │ Rate: $2,500           │
+│ Updated: Dec 15, 2026  │          │ Updated: Dec 21, 2026  │
+└────────────────────────┘          └────────────────────────┘
+        Only monthly_rate and updated_at change.
+```
+
+**Status change:** only `status` changes. `updated_at` stays the same.
+
+```
+Before update                       After update
+┌────────────────────────┐          ┌────────────────────────┐
+│ MedLine — ID: 3        │          │ MedLine — ID: 3        │
+│ active                 │   ───▶   │ suspended              │
+│ Monthly rate: $2,500   │          │ Monthly rate: $2,500   │
+│ Updated: Dec 15, 2026  │          │ Updated: Dec 15, 2026  │
+└────────────────────────┘          └────────────────────────┘
+        Only the status field changes.
+```
+
+| Behavior | `update_rate()` | `update_status()` |
+|---|---|---|
+| HTTP method | PATCH | PATCH |
+| Request model | `RateUpdate` | `StatusUpdate` |
+| Updates `monthly_rate` | Yes | No |
+| Updates `status` | No | Yes |
+| Renews `updated_at` | Yes | No |
+| Database function | `update_supplier()` | `update_supplier()` |
+| Response model | `SupplierOut` | `SupplierOut` |
+
+Results, checked by running: supplier exists → 200 with the updated supplier; unknown id → 404; invalid status such as `"paused"` → 422.
+
+Both routes reuse one database function and only pass different fields: the **DRY** principle (Don't Repeat Yourself).
+
+**Edge case:** sending the **same** rate again still renews `updated_at` (checked by running). If `updated_at` must mean "the price really changed", compare with the stored rate first and skip the update when it's equal.
+
+**Interview Q:** *Why does a rate change renew `updated_at` but a status change doesn't?*
+
+In this project, `updated_at` answers one audit question: when did this supplier's price last change? A suspension isn't a price change, so it leaves the timestamp alone. The field's meaning comes from the business rule, not from "any change".
+
+**Interview Q:** *A client sends the same rate twice. What happens, and is it a problem?*
+
+Both calls return 200, and the second one renews `updated_at` although the price didn't change. For a strict audit trail that's misleading. The fix is to compare the new rate with the stored one and leave `updated_at` alone when they're equal.
+
+**Interview Q:** *Why two `PATCH` routes instead of one `PATCH /suppliers/{id}` that accepts any field?*
+
+Each route accepts exactly one change with its own rule, and has its own side effect: only the rate route renews `updated_at`. A generic PATCH would need to work out which fields changed and apply different rules to each. Separate routes are easier to validate, secure and audit.
+
+---
+
 ## Architecture
 
-### 8. Validation before the data access layer, and swapping the database
+### 11. Validation before the data access layer, and swapping the database
 
 Here the data access layer is `database.py`, the only module that talks to TinyDB. What's new in this project is **where validation sits** and how the layers split the work:
 
@@ -384,7 +637,7 @@ One client and one setup instead of two; tables keep the data apart.
 
 ---
 
-### 9. Soft delete: suspend instead of remove
+### 12. Soft delete: suspend instead of remove
 
 ```python
 def update_supplier(supplier_id: int, fields: dict) -> dict | None:
@@ -425,7 +678,7 @@ Return 200 again with the supplier. The result is the same however many times yo
 
 ## Production concerns
 
-### 10. Money as `float`
+### 13. Money as `float`
 
 Floats can't store most decimals exactly: `0.1 + 0.2` is `0.30000000000000004`. Fine for a learning project; real financial code uses `Decimal` (stored as a string in JSON) or integer cents.
 

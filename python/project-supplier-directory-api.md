@@ -30,6 +30,7 @@
 16. A leading underscore: `_with_id`
 17. `if x:` vs `if x is not None:`
 18. Type hints aren't enforced at runtime
+19. `x if condition else y`: a conditional expression
 
 Pydantic ↔ Zod cheat sheet at the end.
 
@@ -127,6 +128,10 @@ Status("paused")    # ValueError: 'paused' is not a valid Status
 **Interview Q:** *A model has `status: Status`. What does `model_dump()` return for it?*
 
 The enum member: `{'status': <Status.ACTIVE: 'active'>}`. `model_dump(mode="json")` returns the plain value: `{'status': 'active'}` (see concept 11).
+
+**Interview Q:** *A route saves `{"status": body.status.value}`. Why `.value`, and would `body.status` also work?*
+
+Pydantic turns `"suspended"` into `Status.SUSPENDED`; `.value` is the plain string `"suspended"`. Here `body.status` would also work: a `str, Enum` member is a real string, so it is saved to the JSON file as `"suspended"` (checked by running). With a plain `Enum` it would fail with `TypeError: not JSON serializable`. `.value` makes it clear that a plain string is stored, and keeps working if the enum changes.
 
 ---
 
@@ -579,6 +584,45 @@ No. They're for people and tools. At runtime nothing checks them, unless a libra
 **Interview Q:** *Compare Python type hints with TypeScript types.*
 
 Both are checked by a tool beforehand (`tsc`, `mypy`) and ignored at runtime. TypeScript usually refuses to build on a type error; Python runs anyway. Runtime validation needs Zod in TypeScript, or Pydantic in Python.
+
+---
+
+### 19. `x if condition else y`: a conditional expression
+
+A **conditional expression** picks one of two values in a single line. It's Python's version of the ternary operator `condition ? x : y`.
+
+```python
+return database.list_suppliers(
+    country=country.value if country else None,
+    category=category.value if category else None,
+)
+```
+
+It's the same as:
+
+```python
+if country:
+    country_value = country.value
+else:
+    country_value = None
+```
+
+The order differs from JavaScript: the value comes **first**, then the condition.
+
+| Python | TypeScript |
+|---|---|
+| `country.value if country else None` | `country ? country.value : null` |
+| | `country?.value ?? null` (optional chaining) |
+
+The condition is needed because the filter is optional: `country` can be `None`, and `None.value` raises `AttributeError: 'NoneType' object has no attribute 'value'`. `if country` tests truthiness (see concept 17); here that's safe, because an enum member is always truthy.
+
+**Interview Q:** *What is Python's equivalent of JavaScript's `a ? b : c`?*
+
+`b if a else c`: the value when the condition is true, then the condition, then the other value. Use it for a short choice between two values; use a normal `if` block for anything longer.
+
+**Interview Q:** *Does Python have optional chaining like `country?.value`?*
+
+No. Use a conditional expression (`country.value if country else None`) or `getattr(country, "value", None)`.
 
 ---
 
