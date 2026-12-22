@@ -1,9 +1,9 @@
 # Python Interview Notes: Securing the API
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
-> **Stack:** Python 3.15, FastAPI, uv 0.13, pytest 9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start` and the uv build backend.
-> Snippets come from the project's `pyproject.toml`, `uv.lock` and `tests/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> **Stack:** Python 3.15, FastAPI, Pydantic 2, uv 0.13, pytest 9.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start` and the uv build backend; the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes and `response_model`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
+> Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/` and `services/api/user_models.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -20,6 +20,15 @@
 
 **Testing setup**
 8. `[tool.pytest.ini_options]`: `pythonpath` and `testpaths`
+
+**Pydantic user models**
+9. Three models for one user: `UserCreate`, `User`, `UserRead`
+10. A validator that changes the value: `normalize_email`
+11. `@classmethod`, `self` and `cls`: is it required on a validator?
+
+**Text and patterns**
+12. `match()` vs `search()` vs `fullmatch()`
+13. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
 
 Python ↔ JavaScript cheat sheet at the end.
 
@@ -322,6 +331,257 @@ My project also has no `[build-system]` section, so uv installs its dependencies
 **Interview Q:** *`uv run pytest` fails with `ModuleNotFoundError` for your own code, but the app runs. Why?*
 
 The project root isn't in Python's import path when pytest starts. Set `pythonpath = ["."]` in the pytest settings, run `python -m pytest` from the root, or install the project as a package.
+
+---
+
+## Pydantic user models
+
+### 9. Three models for one user: `UserCreate`, `User`, `UserRead`
+
+The same user has a different shape at each step: what the client **sends**, what the app **stores**, and what the API **returns**. Each shape gets its own model.
+
+```python
+class UserCreate(BaseModel):          # request body of POST /users
+    email: str
+    password: str = Field(min_length=1)
+
+
+class User(BaseModel):                # stored in TinyDB
+    id: str
+    email: str
+    hashed_password: str
+    is_active: bool = True
+    role: Role = Role.USER
+    created_at: datetime
+
+
+class UserRead(BaseModel):            # response: no hashed_password
+    id: str
+    email: str
+    role: Role
+    is_active: bool
+    created_at: datetime
+```
+
+```mermaid
+flowchart TD
+    A["<b>UserCreate</b><br/>Client sends registration data<br/>email, password"]
+    B["<b>User</b><br/>Internal model stored in TinyDB<br/>id, email, hashed_password, role, is_active, created_at"]
+    C["<b>UserRead</b><br/>Safe API response returned to the client<br/>id, email, role, is_active, created_at"]
+    A -->|Validate email, hash password, generate UUID| B
+    B -->|Exclude password hash| C
+```
+
+The app also sets `created_at` in the first step. `role` and `is_active` come from the defaults in `User`.
+
+| Field | `UserCreate` | `User` | `UserRead` |
+|---|---|---|---|
+| `id` | – | ✓ | ✓ |
+| `email` | ✓ | ✓ | ✓ |
+| `password` | ✓ | – | – |
+| `hashed_password` | – | ✓ | – |
+| `role` | – | ✓ | ✓ |
+| `is_active` | – | ✓ | ✓ |
+| `created_at` | – | ✓ | ✓ |
+
+- **The plain password exists only in `UserCreate`**, and the hash only in `User`. The different names make it hard to store the wrong one.
+- **`UserCreate` has no `role`.** Sending `"role": "admin"` is ignored, and the new user still gets `user`.
+- **Only `UserCreate` has the email validator.** `User(email="NOT AN EMAIL", ...)` is accepted, so every new user must come in through `UserCreate`.
+
+**Why `UserRead` doesn't inherit from `User`:** a child class gets every parent field, including `hashed_password`. Listing the fields also means that a new private field on `User` stays private by default.
+
+**Interview Q:** *Why use separate models for creating, storing and returning a user?*
+
+Each one is a different contract. The client may send only an email and a password, the database needs the hash and the server-set fields, and the response must never contain the hash. With one shared model, a client could set fields it shouldn't, or the API could leak the hash.
+
+**Interview Q:** *Is it a problem to return a password hash? It isn't the password.*
+
+Yes. Anyone who has the hash can guess passwords against it offline, with no login limit to slow them down. Leave it out of every response.
+
+---
+
+### 10. A validator that changes the value: `normalize_email`
+
+`@field_validator("email")` without a `mode` means `mode="after"`: Pydantic checks the type first, then calls the function. **Whatever the function returns becomes the field's value**, so a validator can clean data as well as check it.
+
+```python
+def normalize_email(value: str) -> str:
+    """Trim and lowercase the email, so the same address is never stored twice."""
+    email = value.strip().lower()
+    if not EMAIL_PATTERN.fullmatch(email):
+        raise ValueError("email must look like name@example.com")
+    return email
+
+
+class UserCreate(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def email_must_be_valid(cls, value: str) -> str:
+        return normalize_email(value)
+```
+
+```mermaid
+flowchart TD
+    A["<b>Incoming data</b><br/>email = #quot; WOLF@GMAIL.COM #quot;"]
+    B["<b>Built-in type validation</b><br/>Check whether the email is a string"]
+    C["<b>Custom field validator</b><br/>email_must_be_valid(cls, value)"]
+    D["<b>Normalize email</b><br/>normalize_email(value)"]
+    E["<b>Validated value</b><br/>#quot;wolf@gmail.com#quot;"]
+    A --> B --> C --> D --> E
+```
+
+The diagram shows the successful path. If the type is wrong (`email=5`), the custom validator never runs. If the pattern doesn't match, `normalize_email` raises `ValueError`, and FastAPI returns 422.
+
+**Why a separate function?** Login has to clean the email in the same way, or `Wolf@Gmail.com` wouldn't find `wolf@gmail.com`. A plain function can be used in both places.
+
+**Gotcha: a forgotten `return`.** The function then returns `None`, and Pydantic stores it without an error, even though the field is typed `str`:
+
+```python
+# General example
+@field_validator("email")
+@classmethod
+def clean(cls, value):
+    value.lower()          # no return: email becomes None
+```
+
+**Zod comparison:** a validator that only checks is like `.refine()`; one that changes the value is like `.transform()`.
+
+**Interview Q:** *Does cleaning the email prevent duplicate accounts?*
+
+Not by itself. It makes the same address always look the same, so that a uniqueness check can work. The app or the database must still check whether the email exists. TinyDB has no unique constraint, so here the app has to do it.
+
+**Interview Q:** *A Pydantic field is suddenly `None` after you added a validator. What's the likely cause?*
+
+The validator doesn't return the value. Its return value replaces the field, and a Python function without `return` gives `None`.
+
+---
+
+### 11. `@classmethod`, `self` and `cls`: is it required on a validator?
+
+Python has three kinds of methods. They differ in what Python passes as the first argument:
+
+| Method type | First parameter | Receives |
+|---|---|---|
+| Instance method | `self` | The object |
+| Class method (`@classmethod`) | `cls` | The class itself |
+| Static method (`@staticmethod`) | Neither | Nothing extra |
+
+```python
+# General example
+class User:
+    def instance_method(self):
+        print(self)
+
+    @classmethod
+    def class_method(cls):
+        print(cls)
+
+    @staticmethod
+    def static_method(value):
+        print(value)
+
+User.class_method()       # works without creating a User
+User.instance_method()    # TypeError: missing 1 required positional argument: 'self'
+```
+
+A TypeScript `static` method covers both of the last two: inside it, `this` is the class, like `cls`.
+
+**Can `@field_validator` work without `@classmethod`?** Yes. Pydantic turns the function into a class method itself. The Pydantic docs still recommend writing it, so type checkers understand that the first parameter is the class.
+
+| Written as | Result |
+|---|---|
+| `@field_validator`, then `@classmethod` | Works. The recommended form |
+| `@field_validator` only, first parameter `cls` | Works |
+| `@field_validator` only, first parameter `self` | `PydanticUserError`: cannot be applied to instance methods |
+| `@classmethod`, then `@field_validator` (wrong order) | **No error, and the validator never runs** |
+
+The last row is the dangerous one: invalid data gets through with no warning. `@field_validator` must be **on top**.
+
+**Interview Q:** *What's the difference between `@classmethod` and `@staticmethod`?*
+
+A class method receives the class as `cls`, so it can create instances or read class attributes, and in a subclass `cls` is the subclass. A static method receives nothing extra: it's a plain function placed inside the class.
+
+**Interview Q:** *Your Pydantic validator never runs, and there's no error. What do you check?*
+
+The decorator order. `@field_validator` must be above `@classmethod`. Reversed, Pydantic doesn't register the function. A test that sends invalid data would catch it.
+
+---
+
+## Text and patterns
+
+### 12. `match()` vs `search()` vs `fullmatch()`
+
+Three ways to apply a regular expression. Each returns a `Match` object (truthy) or `None`.
+
+| Input, with `r"\d+"` | `match()` | `search()` | `fullmatch()` |
+|---|---|---|---|
+| `"123"` | ✓ | ✓ | ✓ |
+| `"123abc"` | ✓ | ✓ | ✗ |
+| `"abc123"` | ✗ | ✓ | ✗ |
+| `"abc123xyz"` | ✗ | ✓ | ✗ |
+
+- `match()`: the pattern must fit at the **beginning**.
+- `search()`: the pattern may be **anywhere**.
+- `fullmatch()`: the pattern must fit the **entire** string. Use it for validation.
+
+```python
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+```
+
+| Part | Meaning |
+|---|---|
+| `^` and `$` | Beginning and end of the string |
+| `[^@\s]+` | One or more characters that aren't `@` or whitespace |
+| `@` | A literal `@` |
+| `\.` | A literal dot (a plain `.` means "any character") |
+
+It only checks the basic shape. `wolf@gmail` and `a@b@c.com` fail, but `wolf@example..com` passes. Only a confirmation email proves that an address works.
+
+**Gotcha: `$` also matches just before a final newline.** With `^\d+$`, `match("123\n")` succeeds and `fullmatch("123\n")` doesn't. So `^` and `$` are redundant with `fullmatch()`, but they don't replace it. In JavaScript, `/^\d+$/.test("123\n")` is `false`.
+
+The `r` before the quotes makes a **raw string**: Python leaves the backslashes alone, so `\s` and `\.` reach the regex unchanged.
+
+**Interview Q:** *Which regex method do you use to validate input, and why?*
+
+`fullmatch()`. The whole string has to fit the pattern. `match()` accepts extra text after a valid start, and `search()` accepts it on both sides.
+
+---
+
+### 13. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
+
+A `str` is a sequence of characters. `.encode("utf-8")` turns it into `bytes`, the form used in files, networks and hashing. One character takes 1 to 4 bytes.
+
+| Text | `len(text)` | `len(text.encode("utf-8"))` |
+|---|---|---|
+| `"hello"` | 5 | 5 |
+| `"é"` | 1 | 2 |
+| `"你好"` | 2 | 6 |
+| `"😀"` | 1 | 4 |
+
+bcrypt's limit is 72 **bytes**, so the validator measures bytes:
+
+```python
+MAX_PASSWORD_BYTES = 72
+
+@field_validator("password")
+@classmethod
+def password_must_fit_bcrypt(cls, value: str) -> str:
+    if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"password must be at most {MAX_PASSWORD_BYTES} bytes long")
+    return value
+```
+
+`Field(max_length=72)` isn't enough: it counts characters, so 37 `é` characters (74 bytes) would pass.
+
+**Python's bcrypt raises an error.** Many bcrypt versions silently ignore everything after byte 72. The `bcrypt` 5 package used here raises `ValueError: password cannot be longer than 72 bytes`. Without the validator, a long password would crash the request with a 500 instead of a clear 422.
+
+**JavaScript comparison:** `"😀".length` is 2, because JavaScript counts UTF-16 units. The byte count is `new TextEncoder().encode(text).length`.
+
+**Interview Q:** *Why can't you check bcrypt's limit with `len(password)`?*
+
+`len()` on a string counts characters, and bcrypt's limit is in bytes. Letters with accents, Chinese characters and emoji take 2 to 4 bytes each in UTF-8, so check `len(password.encode("utf-8"))`.
 
 ---
 
