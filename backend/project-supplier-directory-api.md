@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Supplier Directory, Lightweight Storage API" (4Geeks Academy, started December 2026).
 > **Stack:** FastAPI, Pydantic 2, TinyDB 4.9, Python 3.15.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover routes and `/docs`, request body validation, 400 vs 422, PUT vs PATCH, extra fields, returning the id, and `def` vs `async def`; the *StackMeet* backend notes, which cover what a data access layer is; the *StackMeet* frontend notes, which cover why browser validation can be bypassed; and the *Talent Pipeline Tracker* notes, which cover why a request type shouldn't reuse the response type.
-> Snippets come from `main.py`, `models.py`, `database.py` and `routers/suppliers.py` in `services/api/`. The TypeScript snippet is a General example. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> Snippets come from `main.py`, `models.py`, `database.py` and `routers/suppliers.py` in `services/api/`. The TypeScript and Express snippets are General examples. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -24,9 +24,10 @@
 **Architecture**
 11. Validation before the data access layer, and swapping the database
 12. Soft delete: suspend instead of remove
+13. `DELETE` vs `PATCH /status`: why both routes
 
 **Production concerns**
-13. Money as `float`
+14. Money as `float`
 
 ---
 
@@ -648,7 +649,21 @@ def update_supplier(supplier_id: int, fields: dict) -> dict | None:
     """
 ```
 
-`DELETE /suppliers/{id}` calls `update_supplier(id, {"status": "suspended"})` and returns **200** with the supplier, or **404** for an unknown id. Repeating it is safe.
+The route calls that helper with a fixed status. It returns **200** with the supplier, or **404** for an unknown id:
+
+```python
+@router.delete("/{supplier_id}", response_model=SupplierOut)
+def delete_supplier(supplier_id: int) -> dict:
+    """Soft delete: suspend the supplier instead of removing it."""
+    supplier = database.update_supplier(supplier_id, {"status": Status.SUSPENDED.value})
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supplier not found")
+    return supplier
+```
+
+**Why `Status.SUSPENDED.value` and not `"suspended"`?** Both give the same text (checked by running), but the enum is checked by Python: a typo such as `Status.SUSPENDDED` raises an `AttributeError` the first time the route runs, and the editor underlines it before that. A typo in the text `"suspendded"` would be saved silently and break every filter on status.
+
+Only `status` changes. `updated_at` stays the same, because in this project it records rate changes only.
 
 ```
 Before DELETE /suppliers/1          After DELETE /suppliers/1
@@ -666,6 +681,23 @@ Before DELETE /suppliers/1          After DELETE /suppliers/1
 | the record is gone | the record stays, and can be reactivated |
 | history is lost | history is kept for audits |
 
+**Calling it twice** gives the same final state (checked by running; the second response is identical to the first):
+
+```mermaid
+flowchart TD
+    a(["active"])
+    b(["suspended"])
+    c(["suspended"])
+    a -->|"DELETE /suppliers/5 → 200 OK"| b
+    b -->|"DELETE /suppliers/5 again → 200 OK"| c
+
+    style a fill:#e6f5e6,stroke:#e6f5e6
+    style b fill:#fdecec,stroke:#fdecec
+    style c fill:#fdecec,stroke:#fdecec
+```
+
+The supplier can be reactivated with `PATCH /suppliers/5/status` and the body `{"status": "active"}`.
+
 **Interview Q:** *What is a soft delete, and when would you use it?*
 
 Instead of removing a record, you mark it (here `status = "suspended"`); it stays and can be restored. Use it when history matters: audits, regulations, undo. The briefing says "suspension, not deletion", because an audit may ask which suppliers were used in a given period.
@@ -674,11 +706,49 @@ Instead of removing a record, you mark it (here `status = "suspended"`); it stay
 
 Return 200 again with the supplier. The result is the same however many times you call it, which makes the operation **idempotent**, as HTTP expects of `DELETE`.
 
+### 13. `DELETE` vs `PATCH /status`: why both routes
+
+Two routes can suspend a supplier. `DELETE` is a **fixed action**: it can only suspend. `PATCH /status` is a **switch**: the client chooses `active` or `suspended`.
+
+```python
+# DELETE /suppliers/{id}: no body, always the same value
+database.update_supplier(supplier_id, {"status": Status.SUSPENDED.value})
+
+# PATCH /suppliers/{id}/status: the value comes from the client
+database.update_supplier(supplier_id, {"status": body.status.value})
+```
+
+| | `DELETE /suppliers/{id}` | `PATCH /suppliers/{id}/status` |
+|---|---|---|
+| Body | none | `{"status": "active"}` or `{"status": "suspended"}` |
+| Can suspend | yes | yes |
+| Can reactivate | no | yes |
+| Used by the backoffice for | the Delete button (with a confirm message) | the active/suspended toggle |
+
+`DELETE /suppliers/5` and `PATCH /suppliers/5/status` with `{"status": "suspended"}` leave the supplier in exactly the same state (checked by running).
+
+```javascript
+// General example: the same soft delete in Express
+router.delete("/suppliers/:id", async (req, res) => {
+  const supplier = await updateSupplier(Number(req.params.id), { status: "suspended" });
+  if (!supplier) return res.status(404).json({ detail: "Supplier not found" });
+  res.json(supplier);
+});
+```
+
+**Interview Q:** *Why have a `DELETE` route if `PATCH /status` can already suspend a supplier?*
+
+They mean different things. `DELETE` is the standard HTTP verb for "remove this", so any client or tool can call it without knowing the status field; here it is made safe by suspending instead of erasing. `PATCH /status` is the general on/off switch, and the only way back to `active`. The overlap is deliberate, and both routes reuse one database helper, so there is no duplicated storage logic.
+
+**Interview Q:** *Isn't it misleading that `DELETE` doesn't really delete?*
+
+It can be, so it must be documented: the route's docstring, `/docs` and the API description all say it suspends. The behaviour comes from a business rule ("suspension, not deletion"), and the response makes it visible, because it returns the supplier with `status: "suspended"` instead of an empty `204`.
+
 ---
 
 ## Production concerns
 
-### 13. Money as `float`
+### 14. Money as `float`
 
 Floats can't store most decimals exactly: `0.1 + 0.2` is `0.30000000000000004`. Fine for a learning project; real financial code uses `Decimal` (stored as a string in JSON) or integer cents.
 
