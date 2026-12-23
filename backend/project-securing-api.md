@@ -10,6 +10,7 @@
 1. The service layer: business rules between the route and the database
 2. The service raises its own error, the route turns it into a 409
 3. `create_user` step by step, and its race condition
+4. Why `-> User` when `response_model=UserRead`?
 
 ---
 
@@ -95,13 +96,22 @@ def register_user(body: UserCreate) -> User:
         )
 ```
 
+```mermaid
+flowchart TD
+    A["user_service.create_user(body)"] --> B["Does the email already exist?"]
+    B -->|No| C["Create user<br/><b>201 Created</b>"]
+    B -->|Yes| D["Raise custom exception<br/><b>409 Conflict</b>"]
+```
+
+The service only raises the exception. The 409 itself is added by the route.
+
 | Request | Response |
 |---|---|
 | New email | 201, and the user without `hashed_password` |
 | The same email again | 409, `{"detail": "An account with this email already exists"}` |
 | If the route didn't catch the error | 500, `Internal Server Error` |
 
-The function returns a full `User`, including the hash. `response_model=UserRead` removes it from the response.
+The function returns a full `User`, including the hash. `response_model=UserRead` removes it from the response (see concept 4).
 
 **Error or `None`?** This service uses both. `get_user_by_email` returns `None`, because "not found" is a normal answer to a search. `create_user` raises, because it couldn't do what it was asked, and a returned `None` is easy to ignore.
 
@@ -164,3 +174,56 @@ TinyDB has no unique constraint, so this project accepts the risk for now.
 **Interview Q:** *Your code checks that an email is free before inserting. Can duplicates still happen?*
 
 Yes. Two requests can both check before either inserts. The check gives a friendly message, but only a unique constraint in the database guarantees it. Keep both, and handle the constraint error as a 409.
+
+---
+
+### 4. Why `-> User` when `response_model=UserRead`?
+
+The route declares two different types, because they answer two different questions:
+
+```python
+@router.post("", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+def register_user(body: UserCreate) -> User:
+    return user_service.create_user(body)      # shortened: the try/except is in concept 2
+```
+
+- **`-> User`** is for Python and the type checker: what the function really returns.
+- **`response_model=UserRead`** is for FastAPI: what the client is allowed to see.
+
+```text
+User                              UserRead
+Internal object                   Public response
+─────────────────────             ─────────────────────
+id                                id
+email                             email
+hashed_password         ───▶      (password hash excluded)
+role                              role
+is_active                         is_active
+
+FastAPI filters the returned object according to the declared response model.
+```
+
+(`created_at` is in both models too.)
+
+**What happens with each combination,** when the function returns a full `User`:
+
+| Declared | Hash in the response? | Type checker |
+|---|---|---|
+| `response_model=UserRead` and `-> User` | No | OK |
+| `-> UserRead` only | No | Error: got `User`, expected `UserRead` |
+| `-> User` only | **Yes, leaked** | OK |
+| Neither | **Yes, leaked** | Nothing to check |
+
+Without `response_model`, FastAPI uses the return type as the response model. That's why `-> User` alone leaks the hash: the filter then allows every field of `User`.
+
+**Gotcha: returning a `Response` skips the filter.** If the route returns `JSONResponse(user.model_dump(mode="json"))`, FastAPI sends it as it is, and the hash is in the response even with `response_model=UserRead`.
+
+**TypeScript comparison:** a function typed to return `UserRead` accepts a `User` variable, because TypeScript allows extra properties there. Nothing is removed at runtime, so `res.json(user)` in Express would send the hash. You have to pick the fields yourself or parse with a Zod schema.
+
+**Interview Q:** *Why is the return type `User` if the response model is `UserRead`?*
+
+The function really returns a `User`, so the annotation is honest and the type checker passes. `response_model` tells FastAPI to convert it to `UserRead` before sending. When both are present, `response_model` decides the response.
+
+**Interview Q:** *Someone removes `response_model=UserRead` and leaves `-> User`. What breaks?*
+
+No error appears, but the API starts returning `hashed_password`. A test that checks the hash isn't in the response would catch it.
