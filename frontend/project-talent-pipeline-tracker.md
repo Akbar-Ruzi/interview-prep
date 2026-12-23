@@ -19,6 +19,7 @@
   10. Optional chaining and nullish coalescing
   11. Type-only imports
 - [JavaScript fundamentals](#javascript-fundamentals)
+
   12. Short-circuit evaluation
   13. `async`/`await` with `try`/`catch`/`finally`
   14. `fetch` does not reject on HTTP errors
@@ -26,6 +27,7 @@
   16. Destructuring, spread, and rest
   17. `URLSearchParams` and `encodeURIComponent`
 - [React](#react)
+
   18. Custom hooks
   19. `useState` and functional updates
   20. `useEffect`, cleanup, and dependency arrays
@@ -44,6 +46,7 @@
   33. IntersectionObserver (infinite scroll)
   34. Accessibility in components
 - [Next.js (App Router)](#nextjs-app-router)
+
   35. File-based routing and dynamic segments
   36. Server Components vs Client Components
   37. `useSearchParams`, `useRouter`, `usePathname`
@@ -57,38 +60,47 @@
   45. Metadata API and `next/font`
   46. Environment variables (`NEXT_PUBLIC_`)
 - [Promises and API calls](#promises-and-api-calls)
+
   47. Promises and `Promise<T>`
   48. An `async` function always returns a Promise
   49. Generic syntax: `<T>`, not `(T)`
   50. HTTP methods: GET, POST, PUT, PATCH, DELETE
   51. A typed API layer (one function per endpoint)
 - [Timers and save feedback](#timers-and-save-feedback)
+
   52. Timers in effects: auto-dismiss vs debounce vs throttle
   53. Effect cleanup for timers
   54. Save feedback: saving, success, error
 - [Forms and validation](#forms-and-validation)
+
   55. `keyof`, `Record`, and `Partial` together: a typed errors object
 - [Sharing state across components](#sharing-state-across-components)
+
   56. The Context API (`createContext`, provider, `useContext`)
   57. `useMemo` and `useCallback` for a context value
   58. Signal vs data: refetch after a save instead of patching
   59. A type-safe generic setter: `K extends keyof T`, `T[K]`, `NonNullable`
 - [Forms and dialog accessibility](#forms-and-dialog-accessibility)
+
   60. Controlled vs uncontrolled components (lifting state up)
   61. Accessible client-side validation
   62. `useId` and `form.requestSubmit()`
   63. Modal dialog focus: move in, trap, return
 - [Async results and stale closures](#async-results-and-stale-closures)
+
   64. Stale closures after `await` and the "latest value" ref
   65. Update a ref in an effect, not during render
 - [Data hooks and mutations](#data-hooks-and-mutations)
+
   66. The hook owns the data, the component owns the buttons (the `useMutation` idea)
   67. One rule for the whole app: hooks own API calls and data, components own buttons and feedback
 - [UI state that survives a remount](#ui-state-that-survives-a-remount)
+
   68. Local state dies on unmount: lift "in-progress" UI state into context
   69. "Missing" vs "empty": `undefined` vs `""` (the truthiness bug)
   70. State that survives when it shouldn't: `<Activity>` and resetting in effect cleanup
 - [Create flow](#create-flow)
+
   71. Request type vs response type: `?:` vs `| null`, and conditional spread
   72. A sentinel ID (`new`): one set of routes and URL helpers for view and create
   73. Read browser state at click time instead of during render

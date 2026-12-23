@@ -13,6 +13,7 @@
 3. Moving a commit to another branch with a fast-forward
 
 **Cleaning up branches**
+
 4. Deleting a branch deletes the name, not the commits
 5. One branch per project: a follow-up PR from a merged branch
 

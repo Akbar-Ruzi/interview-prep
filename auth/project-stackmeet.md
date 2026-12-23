@@ -18,6 +18,7 @@
   7. The sign-in form: `useAuthForm`, `signIn` and what happens after
   8. `proxy.ts`: checking sign-in before a page runs
 - [Project decisions](#project-decisions)
+
   9. Guest bookings: an unverified email doesn't prove ownership
 
 ---

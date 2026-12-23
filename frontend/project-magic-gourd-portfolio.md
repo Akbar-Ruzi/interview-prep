@@ -25,6 +25,7 @@
   16. `useLayoutEffect` vs `useEffect`: run before paint
   17. Capture-phase listeners: run before another component's handler
 - [Next.js (App Router)](#nextjs-app-router)
+
   18. Server Components by default, `"use client"` only where needed
   19. Static export (`output: 'export'`)
   20. `next/font`: self-hosted fonts as CSS variables (and variable fonts with `opsz`)
@@ -33,6 +34,7 @@
   23. Layouts persist across navigations, pages remount
   24. Hydration mismatches and `suppressHydrationWarning`
 - [CSS layout and modern CSS](#css-layout-and-modern-css)
+
   25. Fluid sizes with `clamp()`, `min()` and `max()`
   26. CSS Grid: `minmax(0, 1fr)` and `min-width: 0`
   27. Stacking contexts: `z-index` and `isolation: isolate`
@@ -41,6 +43,7 @@
   30. Safe-area insets on notched phones: `env(safe-area-inset-*)`
   31. Readable text: `text-wrap: balance` and `ch` widths
 - [CSS and animation](#css-and-animation)
+
   32. Animate only `transform` and `opacity`
   33. CSS custom properties per element: staggered animations
   34. Playing a keyframe animation in reverse
@@ -51,9 +54,11 @@
   39. Sticky nav: `scroll-padding-top` and smooth scrolling (and doing the #section scroll yourself)
   40. Scroll-driven animations (`animation-timeline: view()`)
 - [Browser APIs](#browser-apis)
+
   41. Web Audio API: sounds without audio files
   42. Restarting a CSS animation from JavaScript
 - [Web performance](#web-performance)
+
   43. Core Web Vitals: LCP, CLS, INP
   44. Layout shift from web fonts
   45. Measuring before optimizing (Lighthouse, a fair comparison)

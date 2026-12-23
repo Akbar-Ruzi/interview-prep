@@ -13,6 +13,7 @@
 3. `[c.value for c in Category]`: a plain list from an enum
 
 **Pydantic request models**
+
 4. A request schema is not a database model
 5. `ConfigDict(str_strip_whitespace=True)`: trim every string
 6. `Field(...)` limits: `min_length`, `gt`, `ge`, `lt`, `le`
@@ -25,6 +26,7 @@
 13. Gotcha: an output model inherits the input model's validators
 
 **General Python**
+
 14. `os.getenv("X") or default`, and `Path(__file__).parent`
 15. `**dict` unpacking: the later key wins
 16. A leading underscore: `_with_id`

@@ -25,6 +25,7 @@
   14. `countDocuments`: counting without loading the documents
   15. `distinct`, `$ne`, `$in` and `$gte`: counting the upcoming events one email has booked
 - [Project decisions](#project-decisions)
+
   16. Protecting a free database: why one limit isn't enough
 
 ---

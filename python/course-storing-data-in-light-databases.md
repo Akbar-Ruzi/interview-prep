@@ -14,6 +14,7 @@
   3. Type coercion and extra fields
   4. Pydantic model methods: `model_dump`, `model_validate`, `model_dump_json`, `model_copy`
 - [Python project setup](#python-project-setup)
+
   5. `def main()` and `if __name__ == "__main__"`
   6. `pyproject.toml` scripts with uv: `uv run start`
 

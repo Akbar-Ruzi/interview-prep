@@ -14,6 +14,7 @@
 4. Pydantic models are server code
 
 **FastAPI app and routes**
+
 5. `APIRouter`: one file of routes per resource
 6. CORS: letting the frontend's origin call the API
 7. A full `POST` route: the life of a request
@@ -22,11 +23,13 @@
 10. The two `PATCH` routes: rate vs status
 
 **Architecture**
+
 11. Validation before the data access layer, and swapping the database
 12. Soft delete: suspend instead of remove
 13. `DELETE` vs `PATCH /status`: why both routes
 
 **Production concerns**
+
 14. Money as `float`
 
 ---

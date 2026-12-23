@@ -15,23 +15,28 @@
 5. `[dependency-groups]`: development-only packages
 
 **Installing with uv**
+
 6. `pyproject.toml` vs `uv.lock`
 7. `uv sync` and `.venv/`
 
 **Testing setup**
+
 8. `[tool.pytest.ini_options]`: `pythonpath` and `testpaths`
 
 **Pydantic user models**
+
 9. Three models for one user: `UserCreate`, `User`, `UserRead`
 10. A validator that changes the value: `normalize_email`
 11. `@classmethod`, `self` and `cls`: is it required on a validator?
 12. Stacked decorators: applied from the bottom up
 
 **Text and patterns**
+
 13. `match()` vs `search()` vs `fullmatch()`
 14. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
 
 **Errors**
+
 15. A custom exception with only a docstring
 
 Python ↔ JavaScript cheat sheet at the end.

@@ -14,30 +14,41 @@
   3. Search filter logic: normalize input, OR inside a filter, AND between filters
   4. Upcoming events: compare date strings, sort with `localeCompare`
 - [Filters in the URL](#filters-in-the-url)
+
   5. Filter pills as links: `URLSearchParams`, `?mode=` and `aria-current`
 - [Next.js rendering and config](#nextjs-rendering-and-config)
+
   6. `cacheComponents`: "Uncached data was accessed outside of `<Suspense>`"
   7. Server rendering: the home page events arrive in the HTML
   8. Using `rewrites` as a reverse proxy for analytics
 - [React hooks](#react-hooks)
+
   9. `useDropdownMenu`: click or tap outside, a close button, focus and arrow keys in a custom hook
 - [React components](#react-components)
+
   10. `AuthPanel`: one form for two tabs, a typed input wrapper, and an auth check first
 - [Forms](#forms)
+
   11. Create event: a multi-step form with React Hook Form and Zod
   12. React Hook Form: key concepts and when each API re-renders
   13. Zod: schemas, parsing, refinements and inferred types
 - [Async Server Components](#async-server-components)
+
   14. The event page: an async Server Component, `Promise.all`, `<Suspense>` and an explicit return type
 - [TypeScript unions](#typescript-unions)
+
   15. `never` in an exclusive union, and discriminated unions
 - [TypeScript function parameters](#typescript-function-parameters)
+
   16. Typing a destructured parameter: `{ exempt }: { exempt: boolean }`
 - [The current time under `cacheComponents`](#the-current-time-under-cachecomponents)
+
   17. "Used `new Date()` before accessing request data": when `Promise.all` starts work too early
 - [A reusable confirm dialog](#a-reusable-confirm-dialog)
+
   18. `useConfirmDialog`, `ConfirmDialog` and the button that joins them: logic in a hook, markup in a component
 - [`notFound()`, `redirect()` and `never`](#notfound-redirect-and-never)
+
   19. The edit event page: functions that return `never`, and how they narrow types
 
 ---

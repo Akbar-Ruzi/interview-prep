@@ -11,14 +11,19 @@
   2. Business context vs technical context
   3. Keeping the memory bank current
 - [Agent protocol](#agent-protocol)
+
   4. `AGENTS.md`: session reads, pre-commit workflow, protected paths
-  8. Guardrails: "do not touch" lists and "stop and ask"
+
+  8) Guardrails: "do not touch" lists and "stop and ask"
 - [Rules](#rules)
+
   5. Rules vs skills
   6. Rule scopes: always active, file-pattern, agent-requested
-  9. Monorepo structure: one responsibility per folder, no parallel trees
-  10. AI and regulated data: HIPAA, UK GDPR, no PHI in the repo
+
+  9) Monorepo structure: one responsibility per folder, no parallel trees
+  10) AI and regulated data: HIPAA, UK GDPR, no PHI in the repo
 - [Skills](#skills)
+
   7. Designing a skill: one objective, inputs, verifiable acceptance criteria
 
 ---

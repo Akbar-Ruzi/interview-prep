@@ -13,6 +13,7 @@
 3. `except ValueError: return False`: fail closed
 
 **The whole flow**
+
 4. Registration and login, step by step
 
 ---

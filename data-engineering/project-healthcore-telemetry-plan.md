@@ -11,11 +11,12 @@
   2. The golden rule: hypothesis → decision
   3. Mandatory metrics vs identified opportunities
   4. Instrumentation points (touchpoints)
-  4b. Contract first, infrastructure later (data contracts)
-  4c. Emit business events after the commit, not on submit
-  4d. Edge-triggered vs level-triggered alerts
-  4e. Where to emit: backend vs frontend
+     - 4b. Contract first, infrastructure later (data contracts)
+     - 4c. Emit business events after the commit, not on submit
+     - 4d. Edge-triggered vs level-triggered alerts
+     - 4e. Where to emit: backend vs frontend
 - [Event design](#event-design)
+
   5. The Event Envelope
   6. Idempotency and deduplication with `eventId`
   7. Correlation with `requestId`
@@ -23,14 +24,17 @@
   9. `entity_action` naming taxonomy
   10. Property allowlist
 - [JSON Schema](#json-schema)
+
   11. JSON Schema draft-07 basics
   12. `allOf` + `$ref`: reusing the envelope
   13. `const` and `additionalProperties: false`
   14. Keeping the docs and the schema in sync
 - [Delivery strategy](#delivery-strategy)
+
   15. Stream vs batch processing
   16. Throttle vs debounce for high-frequency events
 - [Privacy and compliance](#privacy-and-compliance)
+
   17. PII vs PHI, HIPAA and UK GDPR
   18. Data minimisation, anonymisation, and pseudonymisation
   19. Risks and exclusions: deliberate scope cuts

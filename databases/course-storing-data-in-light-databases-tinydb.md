@@ -16,6 +16,7 @@
   5. `insert` vs `upsert`: avoiding duplicates
   6. Removing records: `remove`
 - [Seeding data](#seeding-data)
+
   7. Seeders: filling the database with starting data
 
 ---
