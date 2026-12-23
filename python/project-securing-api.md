@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, uv 0.13, pytest 9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes and `response_model`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
-> Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/`, and `user_models.py` and `user_service.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes, `response_model` and `os.getenv`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
+> Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/`, and `user_models.py`, `user_service.py` and `security.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -38,6 +38,11 @@
 **Errors**
 
 15. A custom exception with only a docstring
+
+**Settings and time**
+
+16. A number from `.env` is text: check it before `int()`
+17. `timedelta`: a length of time
 
 Python ↔ JavaScript cheat sheet at the end.
 
@@ -729,6 +734,89 @@ The second block never runs. The first matching block wins, and every normal err
 
 ---
 
+## Settings and time
+
+### 16. A number from `.env` is text: check it before `int()`
+
+`os.getenv` always returns text or `None`, never a number. `ACCESS_TOKEN_EXPIRE_MINUTES=30` gives `"30"`.
+
+```python
+def _token_lifetime() -> timedelta:
+    """How long a token stays valid, from ACCESS_TOKEN_EXPIRE_MINUTES in .env."""
+    value = os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES")
+    if not value or not value.isdigit() or int(value) <= 0:
+        raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be a whole number of minutes above 0.")
+    return timedelta(minutes=int(value))
+```
+
+| Condition | What it checks |
+|---|---|
+| `not value` | Missing or empty value |
+| `not value.isdigit()` | Contains non-digit characters |
+| `int(value) <= 0` | Number is not positive |
+
+| Value | Result |
+|---|---|
+| `"30"`, `"60"` | Valid |
+| `"0"` | Invalid: not above 0 |
+| `"-10"`, `"2.5"`, `"abc"` | Invalid: `-`, `.` and letters aren't digits |
+| `None`, `""` | Invalid: missing or empty |
+
+**The order matters.** `or` stops at the first true condition (**short-circuit evaluation**), so each check protects the next one:
+
+```python
+# General example: without the earlier checks
+None.isdigit()    # AttributeError: 'NoneType' object has no attribute 'isdigit'
+int("abc")        # ValueError: invalid literal for int() with base 10: 'abc'
+```
+
+**Gotcha: `isdigit()` accepts more than 0 to 9.** `"²".isdigit()` is `True`, but `int("²")` raises a `ValueError`. `isdecimal()` is the closer match for `int()`: it returns `False` for `"²"`. It hardly matters for your own `.env` file, but it does for user input.
+
+**JavaScript comparison:** `process.env` values are text too. `Number("abc")` gives `NaN` instead of an error, so a bad value can travel further before anyone notices.
+
+**Interview Q:** *Why check `not value` before `value.isdigit()`?*
+
+If the variable is missing, `value` is `None`, which has no `isdigit` method. `or` stops at the first true condition, so `isdigit()` only runs when there is text.
+
+**Interview Q:** *Why not just write `int(os.getenv("X"))`?*
+
+It still fails on bad input, but with an unclear message, and it accepts `0` and negative numbers. A negative lifetime would create tokens that are already expired. The check gives one message that says what to fix.
+
+---
+
+### 17. `timedelta`: a length of time
+
+A `datetime` is a moment. A `timedelta` is a **duration**, not tied to any date.
+
+```python
+# General example
+from datetime import UTC, datetime, timedelta
+
+timedelta(minutes=30)     # 0:30:00
+timedelta(hours=2)        # 2:00:00
+timedelta(days=7)         # 7 days, 0:00:00
+
+now = datetime.now(UTC)
+expiration = now + timedelta(minutes=30)
+```
+
+```text
+datetime  +  timedelta  =  datetime       14:00 + 30 min = 14:30
+datetime  -  datetime   =  timedelta      14:30 - 14:00  = 30 min
+```
+
+- `timedelta(minutes=30).total_seconds()` is `1800.0`.
+- The unit is written in the call, so `timedelta(minutes=30)` can't be mistaken for 30 seconds. That's why `_token_lifetime` returns a `timedelta` and not a number.
+- Both datetimes need a timezone, or neither. Comparing `datetime.now()` with `datetime.now(UTC)` raises `TypeError: can't compare offset-naive and offset-aware datetimes`.
+
+**JavaScript comparison:** there you add milliseconds by hand: `new Date(Date.now() + 30 * 60 * 1000)`.
+
+**Interview Q:** *What's the difference between `datetime` and `timedelta`?*
+
+`datetime` is a point in time, and `timedelta` is a duration. Adding a duration to a point gives another point; subtracting two points gives a duration.
+
+---
+
 ## Python ↔ JavaScript cheat sheet
 
 | Python | JavaScript |
@@ -743,3 +831,5 @@ The second block never runs. The first matching block wins, and every normal err
 | `uv.lock` | `package-lock.json` |
 | `.venv/` | `node_modules/` |
 | `pytest` | `jest` |
+| `os.getenv("X")` | `process.env.X` |
+| `now + timedelta(minutes=30)` | `new Date(Date.now() + 30 * 60 * 1000)` |

@@ -1,8 +1,8 @@
 # Authentication Interview Notes: Securing the API
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
-> **Stack:** Python 3.15, FastAPI, passlib (installed through `libpass`) with bcrypt, TinyDB.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, and why a wrong email and a wrong password get the same answer; and this project's Python notes, which cover the 72-byte password limit.
+> **Stack:** Python 3.15, FastAPI, passlib (installed through `libpass`) with bcrypt, python-jose 3.5 for JWTs, TinyDB.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`.
 > Snippets come from `services/api/security.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
@@ -12,9 +12,17 @@
 2. `hash_password` and `verify_password`: never compare two hashes
 3. `except ValueError: return False`: fail closed
 
+**Login tokens (JWT)**
+
+4. What is inside a JWT? Signing is not encryption
+5. `HS256`: one secret signs and verifies
+6. `create_access_token`: the `sub` and `exp` claims
+7. `_jwt_secret`: never sign with an empty secret
+
 **The whole flow**
 
-4. Registration and login, step by step
+8. Registration and login, step by step
+9. From login to token: how the pieces fit
 
 ---
 
@@ -144,9 +152,222 @@ It hides programming errors behind a normal-looking "wrong password". Catch the 
 
 ---
 
+## Login tokens (JWT)
+
+### 4. What is inside a JWT? Signing is not encryption
+
+A **JWT** (JSON Web Token) is a text that says who the user is, signed by the server. After login, the client sends it with each request, so the user doesn't send the password again.
+
+It has three parts separated by dots. This one was made with `create_access_token` and a test secret:
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+.eyJzdWIiOiIzZjJiOGMxZS01YTQ3LTRkMGUtOWI2MS03YzJkOGU0ZjFhOTAiLCJleHAiOjE3OTgwNjI1Mjh9
+.3N6fzB2G0c3LzLVD-_pxzuiQ_vjutwUXQeOlYipbsdk
+```
+
+```text
+┌─ Header ─────────────────────────────────────────────┐
+│ { "alg": "HS256", "typ": "JWT" }                     │
+└──────────────────────────────────────────────────────┘
+┌─ Payload ────────────────────────────────────────────┐
+│ { "sub": "user-uuid", "exp": 1798048800 }            │
+└──────────────────────────────────────────────────────┘
+┌─ Signature ──────────────────────────────────────────┐
+│ Generated using the encoded header, encoded payload, │
+│ and secret key.                                      │
+└──────────────────────────────────────────────────────┘
+```
+
+**Anyone can read it.** The header and payload are only encoded with **base64url**, which has no key:
+
+```python
+# General example: no secret needed
+from jose import jwt
+
+jwt.get_unverified_claims(token)
+# {'sub': '3f2b8c1e-5a47-4d0e-9b61-7c2d8e4f1a90', 'exp': 1798062528}
+```
+
+So never put a password, a password hash or medical data in the payload. An id is enough: the server can look up the rest.
+
+| | Encoding (base64url) | Signing (HS256) | Encryption |
+|---|---|---|---|
+| Purpose | Make data safe to put in a URL or header | Detect changes | Hide the content |
+| Needs a key | No | Yes | Yes |
+| Others can read the data | Yes | Yes | No |
+
+Some systems do encrypt the token. Auth.js does it with its session cookie, for example. A normal JWT like this one is only signed.
+
+**Interview Q:** *Is the data inside a JWT secret?*
+
+No. The payload is encoded, not encrypted, so anyone who has the token can read it. The signature only stops them from changing it.
+
+**Interview Q:** *What are the three parts of a JWT?*
+
+The header says which algorithm was used, the payload holds the claims (such as the user's id and the expiry time), and the signature proves that neither was changed.
+
+---
+
+### 5. `HS256`: one secret signs and verifies
+
+`HS256` is **HMAC with SHA-256**: it mixes the header, the payload and a secret key into a 32-byte signature.
+
+```python
+# HS256 signs and checks tokens with the same secret, which fits one API that both
+# creates and reads its own tokens.
+JWT_ALGORITHM = "HS256"
+```
+
+```mermaid
+flowchart TD
+    A["<b>Create JWT</b><br/>Claims + secret key"]
+    B["<b>HS256 signing algorithm</b>"]
+    subgraph T[" "]
+        direction LR
+        H["Header"] ---|"."| P["Payload"] ---|"."| S["Signature"]
+    end
+    V["<b>Verify JWT</b><br/>Using the same secret key"]
+    A --> B --> T --> V
+```
+
+Using one key for both is called **symmetric** signing. To verify, the server calculates the signature again and compares it with the one in the token.
+
+**What verification catches** (the project doesn't verify tokens yet, so this is a general example):
+
+```python
+# General example
+from jose import jwt
+
+jwt.decode(token, secret, algorithms=["HS256"])
+```
+
+| Token | Result |
+|---|---|
+| Correct | The claims, as a dict |
+| Payload changed, or signed with another secret | `JWTError: Signature verification failed.` |
+| Expired | `ExpiredSignatureError: Signature has expired.` |
+| Header says `"alg": "none"` or `HS512` | `JWTError: The specified alg value is not allowed` |
+
+`ExpiredSignatureError` is a child of `JWTError`, so `except JWTError` catches all of them.
+
+**Always pass `algorithms`.** The header comes from the client, so the server must decide which algorithm it accepts. In python-jose the argument is optional: without it, a token signed with `HS512` and the same secret was accepted too.
+
+| | HS256 (symmetric) | RS256 (asymmetric) |
+|---|---|---|
+| Sign with | The shared secret | The private key |
+| Verify with | The same secret | The public key |
+| Who can create tokens | Everyone who can verify them | Only the holder of the private key |
+| Fits | One API that creates and reads its own tokens | Several services that only need to verify |
+
+**Interview Q:** *When would you choose RS256 instead of HS256?*
+
+When other services must verify the tokens. With HS256 they'd need the secret, and could then create tokens too. With RS256 they get only the public key, which can verify but not sign.
+
+**Interview Q:** *A user changes the id in their token's payload to an admin's id. What happens?*
+
+The signature no longer matches the payload, so verification fails and the request gets a 401. They can't make a new signature without the secret.
+
+---
+
+### 6. `create_access_token`: the `sub` and `exp` claims
+
+A **claim** is one piece of information in the payload. Some names are standard:
+
+| Claim | Full name | Purpose |
+|---|---|---|
+| `sub` | Subject | Identifies the user |
+| `exp` | Expiration time | Determines when the token expires |
+
+```python
+def create_access_token(user_id: str) -> str:
+    claims = {
+        "sub": user_id,
+        "exp": datetime.now(UTC) + _token_lifetime(),
+    }
+    return jwt.encode(claims, _jwt_secret(), algorithm=JWT_ALGORITHM)
+```
+
+1. **Receive the user's id:** the UUID created at registration.
+2. **Create the claims:** who the user is, and until when the token is valid.
+3. **Calculate the expiry:** the current UTC time plus the lifetime from `.env`.
+4. **Sign and encode:** `jwt.encode` gets the claims, the secret and the algorithm, and returns the text with three parts.
+
+```text
+Token lifetime: 30 minutes
+
+Created at (UTC)                      Expires at (UTC)
+14:00  ─────────────────────────────→  14:30
+
+After expiration, the token must be rejected during verification.
+```
+
+`jwt.encode` turns the `datetime` into a **Unix timestamp**: the number of seconds since 1 January 1970 UTC. `1798048800` is 23 December 2026, 18:00 UTC.
+
+**Gotcha: `datetime.now()` without `UTC`.** python-jose treats a time without a timezone as if it were UTC, so the expiry moves by your UTC offset. For a 30-minute token in December:
+
+| Server's timezone | `datetime.now()` | `datetime.now(UTC)` |
+|---|---|---|
+| New York (UTC−5) | Already expired 4.5 hours ago: every new token is rejected | 30 minutes |
+| Tokyo (UTC+9) | Valid for 9.5 hours | 30 minutes |
+
+**Two more details:**
+
+- **`sub` must be text.** With a number, `jwt.encode` works but `jwt.decode` fails with `Subject must be a string.` The UUID is already text here.
+- **A token without `exp` never expires.** `jwt.decode` accepts it, unless you pass `options={"require_exp": True}`.
+
+**Express comparison:** `jwt.sign({ sub: userId }, secret, { expiresIn: "30m" })` from the `jsonwebtoken` package.
+
+**Interview Q:** *Why should an access token expire quickly?*
+
+The server doesn't store it, so it's hard to cancel. If someone steals it, a short lifetime limits how long they can use it.
+
+**Interview Q:** *Why put only the user's id in the token, and not the role?*
+
+A role in the token stays the same until it expires, even if an admin changes it. With only the id, the server reads the current role from the database. The cost is one lookup per request.
+
+---
+
+### 7. `_jwt_secret`: never sign with an empty secret
+
+```python
+def _jwt_secret() -> str:
+    """The signing secret from .env. Stops with a clear message if it is missing."""
+    secret = os.getenv("JWT_SECRET")
+    if not secret:
+        raise RuntimeError("JWT_SECRET is not set. Add it to .env (see .env.example).")
+    return secret
+```
+
+`if not secret` covers a missing variable (`None`) and an empty one (`""`). The **empty** one is the dangerous case:
+
+| `JWT_SECRET` | `jwt.encode` without the check | With the check |
+|---|---|---|
+| Missing (`None`) | `JWSError: Expecting a string- or bytes-formatted key.` | `RuntimeError` with a clear message |
+| Empty (`""`) | **Works.** Anyone can sign a valid token with `""` | `RuntimeError` with a clear message |
+| `"abc"` | Works, but is easy to guess | Works: the check doesn't measure strength |
+
+**Use a long random secret.** An attacker with one token can try secrets on their own computer, without sending any request to the server. The HS256 standard asks for at least 32 bytes:
+
+```bash
+openssl rand -hex 32    # 32 random bytes, written as 64 characters
+```
+
+**When does it fail?** The function runs when a token is created, not when the app starts. With no secret, the server starts normally and the first login fails with a 500. Checking the settings at startup would show the problem at deployment instead (**fail fast**).
+
+**Interview Q:** *What can someone do if your JWT secret leaks?*
+
+Create a valid token for any user, without a password. Replace the secret at once. That also makes every existing token invalid, so all users must log in again.
+
+**Interview Q:** *Why stop with an error instead of using a default secret?*
+
+A default in the code is known to anyone who can read the code, and the app would seem to work. An error makes the problem visible, so someone sets a real secret.
+
+---
+
 ## The whole flow
 
-### 4. Registration and login, step by step
+### 8. Registration and login, step by step
 
 Registration is built. The login route comes next in the project.
 
@@ -176,7 +397,7 @@ Two steps aren't in the diagram:
 |---|---|
 | `user_models.py` | User data models, roles and validation |
 | `database.py` | TinyDB database operations |
-| `security.py` | Password hashing and verification |
+| `security.py` | Password hashing and verification, creating login tokens |
 | `user_service.py` | Business rules, such as "the email must be new" |
 | `routers/` | HTTP endpoints |
 
@@ -189,3 +410,40 @@ At sign-up, the server validates it, hashes it with a random salt, and stores on
 **Interview Q:** *Should the browser hash the password before sending it?*
 
 Not as a replacement for hashing on the server. If the server accepted a hash from the browser, that hash would work as the password: anyone who stole it could log in with it. Send the password over HTTPS and hash it on the server.
+
+---
+
+### 9. From login to token: how the pieces fit
+
+The functions exist. The `POST /auth/login` route that connects them comes next in the project.
+
+```mermaid
+flowchart TD
+    A["<b>Client</b><br/>POST /auth/login: email and password"]
+    B["<b>Authentication endpoint</b><br/>Receives login credentials"]
+    C["<b>User service / database</b><br/>Retrieves the registered user"]
+    D["<b>security.py</b><br/>verify_password()"]
+    E["<b>security.py</b><br/>create_access_token(user.id)"]
+    F["<b>Client</b><br/>Receives the JWT access token"]
+    A --> B --> C --> D --> E --> F
+```
+
+The diagram shows a successful login. If the user doesn't exist or the password is wrong, the flow stops with a 401 and no token is created.
+
+The client then sends the token with each request:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+**Bearer** means "whoever carries it": the server accepts the token from anyone who has it, so it must only travel over HTTPS.
+
+**Creating tokens protects nothing by itself.** Each protected route must also verify the signature and the expiry before it answers. That part isn't built yet.
+
+**Interview Q:** *Explain token-based login from start to finish.*
+
+The client sends the email and password. The server finds the user, verifies the password and returns a signed token with the user's id and an expiry time. The client sends it in the `Authorization: Bearer` header, and the server verifies the signature and expiry on each request.
+
+**Interview Q:** *Why is this called stateless authentication?*
+
+The server doesn't store a session. Everything it needs to check the token is in the token and the secret, so any copy of the server with the same secret can verify it.
