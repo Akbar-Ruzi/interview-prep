@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, uv 0.13, pytest 9.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes and `response_model`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
-> Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/` and `services/api/user_models.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/`, and `user_models.py` and `user_service.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -30,6 +30,9 @@
 **Text and patterns**
 13. `match()` vs `search()` vs `fullmatch()`
 14. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
+
+**Errors**
+15. A custom exception with only a docstring
 
 Python ↔ JavaScript cheat sheet at the end.
 
@@ -656,6 +659,68 @@ def password_must_fit_bcrypt(cls, value: str) -> str:
 **Interview Q:** *Why can't you check bcrypt's limit with `len(password)`?*
 
 `len()` on a string counts characters, and bcrypt's limit is in bytes. Letters with accents, Chinese characters and emoji take 2 to 4 bytes each in UTF-8, so check `len(password.encode("utf-8"))`.
+
+---
+
+## Errors
+
+### 15. A custom exception with only a docstring
+
+A custom exception is a class that inherits from `Exception`. Its main value is its **name**: callers can catch this one problem and nothing else.
+
+```python
+class EmailAlreadyRegisteredError(Exception):
+    """Raised when someone registers with an email that already has an account."""
+```
+
+```mermaid
+flowchart BT
+    B["<b>EmailAlreadyRegisteredError</b><br/>Child class (custom)"] --> A["<b>Exception</b><br/>Parent class (built-in)"]
+```
+
+**Why is there no code inside?** The class inherits everything it needs: the constructor, `args`, and the text form.
+
+```python
+error = EmailAlreadyRegisteredError("ana@example.com")
+str(error)      # 'ana@example.com'
+error.args      # ('ana@example.com',)
+```
+
+A class body needs at least one statement, or Python raises `IndentationError`. A docstring counts as one, so `pass` isn't needed, and it explains the error too.
+
+**Add code only to carry more data:**
+
+```python
+# General example
+class EmailAlreadyRegisteredError(Exception):
+    def __init__(self, email: str):
+        self.email = email
+        super().__init__(f"Email {email} is already registered")
+```
+
+Now `error.email` is `"ana@example.com"` and `str(error)` is the full sentence. `super().__init__(...)` sets that message; without it, `str(error)` is only the email.
+
+**Gotcha: the order of `except` blocks.** Python uses the **first** one that matches, and `except Exception` matches the child class too. Put the specific error first:
+
+```python
+# General example
+try:
+    user = create_user(data)
+except EmailAlreadyRegisteredError:
+    print("Email already exists")
+except Exception:                       # last: everything else
+    print("An unexpected error occurred")
+```
+
+**TypeScript comparison:** `class EmailAlreadyRegisteredError extends Error {}`, checked with `instanceof` inside one `catch`. In JavaScript, `error.name` stays `"Error"` unless you set it yourself.
+
+**Interview Q:** *Why create a custom exception instead of `raise Exception("Email already registered")`?*
+
+A caller can catch the exact problem by its type. With a generic `Exception`, it would have to compare message text, or catch everything and hide real bugs.
+
+**Interview Q:** *You have `except Exception` above `except EmailAlreadyRegisteredError`. What happens?*
+
+The second block never runs. The first matching block wins, and every normal error is an `Exception`. Order them from specific to general.
 
 ---
 

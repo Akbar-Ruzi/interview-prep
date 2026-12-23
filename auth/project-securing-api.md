@@ -147,7 +147,7 @@ It hides programming errors behind a normal-looking "wrong password". Catch the 
 
 ### 4. Registration and login, step by step
 
-The password functions are built. The two routes that use them come next in the project.
+Registration is built. The login route comes next in the project.
 
 ```mermaid
 flowchart TD
@@ -176,6 +176,7 @@ Two steps aren't in the diagram:
 | `user_models.py` | User data models, roles and validation |
 | `database.py` | TinyDB database operations |
 | `security.py` | Password hashing and verification |
+| `user_service.py` | Business rules, such as "the email must be new" |
 | `routers/` | HTTP endpoints |
 
 `security.py` knows nothing about HTTP or TinyDB: it takes text and returns text or a boolean. The route decides that `False` becomes a 401.
