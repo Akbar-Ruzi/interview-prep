@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, uv 0.13, pytest 9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start` and the uv build backend; the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes and `response_model`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes and `response_model`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
 > Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/` and `services/api/user_models.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
@@ -25,10 +25,11 @@
 9. Three models for one user: `UserCreate`, `User`, `UserRead`
 10. A validator that changes the value: `normalize_email`
 11. `@classmethod`, `self` and `cls`: is it required on a validator?
+12. Stacked decorators: applied from the bottom up
 
 **Text and patterns**
-12. `match()` vs `search()` vs `fullmatch()`
-13. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
+13. `match()` vs `search()` vs `fullmatch()`
+14. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
 
 Python ↔ JavaScript cheat sheet at the end.
 
@@ -509,9 +510,82 @@ The decorator order. `@field_validator` must be above `@classmethod`. Reversed, 
 
 ---
 
+### 12. Stacked decorators: applied from the bottom up
+
+**What it is.** A decorator is a function that takes a function and returns a new one, and `@decorator` above `def f` is shorthand for `f = decorator(f)`. When several decorators are stacked, Python applies them **from the bottom up**: the line closest to `def` wraps the function first, and each line above wraps the result of the one below.
+
+**Code** (from `services/api/user_models.py`):
+
+```python
+class UserCreate(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def email_must_be_valid(cls, value: str) -> str:
+        return normalize_email(value)
+```
+
+The same thing written out by hand, inside the class body:
+
+```python
+    def email_must_be_valid(cls, value): ...
+    email_must_be_valid = classmethod(email_must_be_valid)                 # 1. bottom line
+    email_must_be_valid = field_validator("email")(email_must_be_valid)    # 2. top line
+```
+
+`field_validator("email")` is called first with its argument and returns the real decorator, which then wraps the class method. Both forms behave the same: run, the long form also lowercases `" A@B.CO "` to `a@b.co` and rejects `"bad"`.
+
+```mermaid
+flowchart TD
+    A["<b>def email_must_be_valid(cls, value)</b><br/>a plain function"]
+    B["<b>classmethod object</b><br/>first parameter is now the class"]
+    C["<b>Pydantic validator</b><br/>registered for the #quot;email#quot; field"]
+    A -->|"1. @classmethod (the line closest to def) wraps it"| B
+    B -->|"2. @field_validator(#quot;email#quot;) (the top line) wraps the result"| C
+```
+
+This is why the order in concept 11 matters: `@field_validator` has to be on top, so it receives the finished class method and registers it. Reversed, `@classmethod` is applied last and wraps Pydantic's validator, which then never gets registered.
+
+**General example**, to see the order when it runs:
+
+```python
+def bold(func):
+    print("applying bold")
+    return lambda: "<b>" + func() + "</b>"
+
+def italic(func):
+    print("applying italic")
+    return lambda: "<i>" + func() + "</i>"
+
+@bold
+@italic
+def hello():
+    return "hi"
+
+# prints when the module loads:
+#   applying italic
+#   applying bold
+hello()   # '<b><i>hi</i></b>'
+```
+
+`italic` is applied first, so it ends up on the inside; `bold` wraps it from the outside.
+
+**TypeScript comparison:** TypeScript decorators stacked on one method are also applied from the bottom up (`@A @B method()` means `A(B(method))`). In plain JavaScript you would write the nesting yourself: `const hello = bold(italic(() => "hi"))`.
+
+**Interview Q:** *Two decorators are stacked on a function. Which one runs first?*
+
+They are applied from the bottom up: `@a` over `@b` over `def f` means `f = a(b(f))`. So `b` wraps `f` first, and `a` wraps the result. When the function is called, the outer wrapper (`a`) starts first and the inner one (`b`) is closest to the original function.
+
+**Interview Q:** *What does `@field_validator("email")` with parentheses do, compared with `@classmethod` without them?*
+
+`classmethod` is the decorator itself. `field_validator("email")` is a call that returns a decorator configured for the `email` field. Python runs that call first, then applies the decorator it returned.
+
+---
+
 ## Text and patterns
 
-### 12. `match()` vs `search()` vs `fullmatch()`
+### 13. `match()` vs `search()` vs `fullmatch()`
 
 Three ways to apply a regular expression. Each returns a `Match` object (truthy) or `None`.
 
@@ -549,7 +623,7 @@ The `r` before the quotes makes a **raw string**: Python leaves the backslashes 
 
 ---
 
-### 13. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
+### 14. Characters vs bytes: `len(text)` and `len(text.encode("utf-8"))`
 
 A `str` is a sequence of characters. `.encode("utf-8")` turns it into `bytes`, the form used in files, networks and hashing. One character takes 1 to 4 bytes.
 
