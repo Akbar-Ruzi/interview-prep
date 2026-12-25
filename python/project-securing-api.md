@@ -50,6 +50,10 @@
 19. `Annotated`: a type plus extra information
 20. `User(**record)`: from a database record to an object
 
+**Functions and methods**
+
+21. Function or method? A dot isn't enough to tell
+
 Python ↔ JavaScript cheat sheet at the end.
 
 ---
@@ -453,6 +457,8 @@ flowchart TD
 ```
 
 The diagram shows the successful path. If the type is wrong (`email=5`), the custom validator never runs. If the pattern doesn't match, `normalize_email` raises `ValueError`, and FastAPI returns 422.
+
+**Normalizing isn't validating.** Normalizing puts the value in one standard form. Validating checks whether it's allowed. `" HELLO "` becomes `"hello"`, which is clean but still not an email. `normalize_email` does both, in that order.
 
 **Why a separate function?** Login has to clean the email in the same way, or `Wolf@Gmail.com` wouldn't find `wolf@gmail.com`. A plain function can be used in both places.
 
@@ -940,6 +946,60 @@ So adding a required field to a stored model breaks every **old** record. Give t
 **Interview Q:** *You add a required field to a model, and existing users get a 500 at login. Why?*
 
 Their stored records don't have the field, so creating the model from the record fails. Add a default value, or run a migration that fills the field in the old records.
+
+---
+
+### 21. Function or method? A dot isn't enough to tell
+
+- **Function:** stands on its own in a module.
+- **Method:** belongs to a class, and is called through an object or through the class. Python passes that object or class in as the first argument.
+
+Both can be written with a dot. What matters is **what's on the left of the dot**:
+
+| Call | Left of the dot | It is a |
+|---|---|---|
+| `verify_password(...)` | Nothing | Function |
+| `user_service.authenticate_user(...)` | A module (a file) | Function |
+| `jwt.encode(...)` | A module | Function |
+| `email.lower()` | A string object | Method |
+| `app.include_router(...)` | The `FastAPI` object | Method |
+| `user.model_dump()` | A `User` object | Method |
+| `bcrypt.verify(...)` | A class | Class method |
+| `Token(...)` | Nothing | Neither: it creates an object from a class |
+
+`jwt.encode` and `bcrypt.verify` look the same, but python-jose's `jwt` is a module and passlib's `bcrypt` is a class. Python can tell you:
+
+```python
+# General example
+import inspect
+
+type(user_service)                        # <class 'module'>
+inspect.ismethod(jwt.encode)              # False
+inspect.ismethod(bcrypt.verify)           # True
+```
+
+The same login check as a method would need a class:
+
+```python
+# General example
+class UserService:
+    def authenticate_user(self, email, password): ...
+
+service = UserService()
+service.authenticate_user(email, password)    # Python passes service as self
+```
+
+My project uses plain functions, because the service has nothing to remember between calls. A class helps when several methods share data, such as a database connection given to `__init__`.
+
+**JavaScript comparison:** after `import * as userService from "./userService"`, `userService.authenticateUser()` is a function from a module. `email.toLowerCase()` is a method.
+
+**Interview Q:** *What's the difference between a function and a method in Python?*
+
+A method belongs to a class, and Python passes the object (`self`) or the class (`cls`) in automatically. A function has no such owner. `module.function()` is still a function: the dot only says where to find it.
+
+**Interview Q:** *Service class or plain functions: how do you choose?*
+
+Plain functions when there's nothing to keep between calls. A class when the methods share data, or when I want to pass in different versions of it, for example a fake one in tests.
 
 ---
 
