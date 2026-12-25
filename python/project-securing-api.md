@@ -54,6 +54,10 @@
 
 21. Function or method? A dot isn't enough to tell
 
+**Dictionaries**
+
+22. `claims["sub"]` or `claims.get("sub")`: when the key is missing
+
 Python ↔ JavaScript cheat sheet at the end.
 
 ---
@@ -1000,6 +1004,49 @@ A method belongs to a class, and Python passes the object (`self`) or the class 
 **Interview Q:** *Service class or plain functions: how do you choose?*
 
 Plain functions when there's nothing to keep between calls. A class when the methods share data, or when I want to pass in different versions of it, for example a fake one in tests.
+
+---
+
+### 22. `claims["sub"]` or `claims.get("sub")`: when the key is missing
+
+Both read a value from a dict. They differ only when the key isn't there:
+
+```python
+# General example
+claims = {"sub": "abc-123"}
+
+claims["sub"]              # 'abc-123'
+claims.get("sub")          # 'abc-123'
+
+claims["role"]             # KeyError: 'role'
+claims.get("role")         # None
+claims.get("role", "user") # 'user': a default value
+```
+
+| Use | When |
+|---|---|
+| `d["key"]` | The key must be there. If it isn't, that's a bug, and you want to see it |
+| `d.get("key")` | The key may be missing, and the next line handles `None` |
+
+In `decode_access_token`, the token comes from outside, and the next line checks the value:
+
+```python
+user_id = claims.get("sub")
+return user_id if isinstance(user_id, str) and user_id else None
+```
+
+**Gotcha: the default is only for a missing key.** If the key is there with the value `None`, you get `None`:
+
+```python
+# General example
+{"role": None}.get("role", "user")    # None, not 'user'
+```
+
+**JavaScript comparison:** `claims.role` on an object gives `undefined`, like `.get()`. JavaScript has no built-in version that raises an error.
+
+**Interview Q:** *When would you use `d["key"]` instead of `d.get("key")`?*
+
+When the key must exist. A `KeyError` shows the problem at the right line. With `.get()`, a `None` can travel further and cause a confusing error somewhere else.
 
 ---
 

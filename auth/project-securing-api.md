@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, passlib (installed through `libpass`) with bcrypt, python-jose 3.5 for JWTs, TinyDB.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions, and that login timing can reveal an email; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`. This project's backend notes explain `Depends` and the login form.
-> Snippets come from `security.py`, `user_service.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> Snippets come from `security.py`, `user_service.py`, `dependencies.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -18,13 +18,16 @@
 5. `HS256`: one secret signs and verifies
 6. `create_access_token`: the `sub` and `exp` claims
 7. `_jwt_secret`: never sign with an empty secret
+8. `decode_access_token`: from a token back to a user id
+9. `isinstance(user_id, str) and user_id`: what is left to check?
 
 **The whole flow**
 
-8. Registration and login, step by step
-9. From login to token: how the pieces fit
-10. `authenticate_user`: three failures, one answer
-11. The 401 and its `WWW-Authenticate` header
+10. Registration and login, step by step
+11. From login to token: how the pieces fit
+12. `authenticate_user`: three failures, one answer
+13. The 401 and its `WWW-Authenticate` header
+14. `get_current_user`: a valid token isn't enough
 
 ---
 
@@ -235,7 +238,7 @@ flowchart TD
 
 Using one key for both is called **symmetric** signing. To verify, the server calculates the signature again and compares it with the one in the token.
 
-**What verification catches** (the project doesn't verify tokens yet, so this is a general example):
+**What verification catches** (shortened; the project does this in `decode_access_token`):
 
 ```python
 # General example
@@ -355,7 +358,7 @@ def _jwt_secret() -> str:
 openssl rand -hex 32    # 32 random bytes, written as 64 characters
 ```
 
-**When does it fail?** The function runs when a token is created, not when the app starts. With no secret, the server starts normally and the first login fails with a 500. Checking the settings at startup would show the problem at deployment instead (**fail fast**).
+**When does it fail?** The function runs when a token is created or checked, not when the app starts. With no secret, the server starts normally and the first login fails with a 500. Checking the settings at startup would show the problem at deployment instead (**fail fast**).
 
 **Interview Q:** *What can someone do if your JWT secret leaks?*
 
@@ -367,9 +370,101 @@ A default in the code is known to anyone who can read the code, and the app woul
 
 ---
 
+### 8. `decode_access_token`: from a token back to a user id
+
+`create_access_token` turns a user id into a token. `decode_access_token` does the opposite, and only for a token it can trust.
+
+```python
+def decode_access_token(token: str) -> str | None:
+    try:
+        claims = jwt.decode(
+            token,
+            _jwt_secret(),
+            algorithms=[JWT_ALGORITHM],
+            options={"require_exp": True, "require_sub": True},
+        )
+    except JWTError:
+        return None
+    user_id = claims.get("sub")
+    return user_id if isinstance(user_id, str) and user_id else None
+```
+
+| Argument | Meaning |
+|---|---|
+| `token` | The text from the `Authorization` header |
+| `_jwt_secret()` | The same secret that signed the token |
+| `algorithms=[...]` | The algorithms the server accepts. `encode` takes one `algorithm`; `decode` takes a list, because a server can accept several |
+| `options={...}` | `exp` and `sub` must be there |
+
+`jwt.decode` checks the signature and the claims, and returns the payload as a dict:
+
+```python
+{"sub": "3f2b8c1e-5a47-4d0e-9b61-7c2d8e4f1a90", "exp": 1798062528}
+```
+
+**Every bad token gives `None`.** I tried these:
+
+| Token | Error from `jwt.decode` |
+|---|---|
+| Expired | `Signature has expired.` |
+| Payload changed, or another secret | `Signature verification failed.` |
+| No `exp`, or no `sub` | `missing required key "exp" among claims` (or `"sub"`) |
+| `HS512`, or `"alg": "none"` | `The specified alg value is not allowed` |
+| Not a JWT, such as `hello` | `Not enough segments` |
+
+**Gotcha: a wrong option name gives no error.** python-jose ignores options it doesn't know. With `"requires_exp"`, or with PyJWT's style `{"require": ["exp"]}`, a token without `exp` was accepted. A test with such a token would catch it.
+
+**Why `except JWTError` and not `except Exception`?** If `JWT_SECRET` is missing, `_jwt_secret()` raises a `RuntimeError`, which isn't caught. The request gets a 500, so the server's mistake is visible. `except Exception` would answer "bad token" to every user and hide the real cause.
+
+**Express comparison:** `jwt.verify(token, secret, { algorithms: ["HS256"] })` inside `try/catch`. In the `jsonwebtoken` package, `jwt.decode()` does **not** check the signature. In python-jose, `jwt.decode()` does.
+
+**Interview Q:** *What does a server check before it trusts a JWT?*
+
+The algorithm is one it allows, the signature matches, the token hasn't expired, and the claims it needs are there. Then the application checks that the user still exists and is active.
+
+**Interview Q:** *Why catch only `JWTError`?*
+
+A bad token is the client's problem and is expected. A missing secret is the server's problem, and it should fail loudly, not look like a wrong login.
+
+---
+
+### 9. `isinstance(user_id, str) and user_id`: what is left to check?
+
+The last line returns the id only if it's text **and** not empty:
+
+```python
+return user_id if isinstance(user_id, str) and user_id else None
+```
+
+`isinstance(x, str)` checks the type while the code runs. An empty text is **falsy**, so `and user_id` rejects `""`.
+
+`require_sub` is already on. So what does this line still catch? I signed tokens with different values for `sub`:
+
+| `sub` in the token | `jwt.decode` | Last line | Result |
+|---|---|---|---|
+| `"abc-123"` | Accepted | Accepted | `"abc-123"` |
+| Missing | Rejected: required | Not reached | `None` |
+| `123` or `null` | Rejected: `Subject must be a string.` | Not reached | `None` |
+| `""` | **Accepted** | **Rejected** | `None` |
+| `" "` | Accepted | Accepted | `" "` |
+
+- **Only the empty text needs this line.** `require_sub` asks if the claim is there, not if it has a useful value.
+- **`isinstance` repeats a check of python-jose.** It's still useful: it doesn't depend on the library's behaviour, and a type checker then knows that the result is `str`.
+- **`" "` gets through,** and the function doesn't check that the id is a UUID. That does no harm here: the next step looks for the user and finds nobody.
+
+Only someone with the secret can sign such a token, so this is a second safety net, not the main protection. Several checks on top of each other are called **defense in depth**.
+
+**JavaScript comparison:** `typeof userId === "string" && userId ? userId : null`
+
+**Interview Q:** *If `require_sub` is `True`, why check the value again?*
+
+`require_sub` only makes sure that the claim is there. An empty string passes it. The extra check rejects that, and keeps the function's promise: a real id or `None`.
+
+---
+
 ## The whole flow
 
-### 8. Registration and login, step by step
+### 10. Registration and login, step by step
 
 Both routes are built: `POST /users` and `POST /auth/login`.
 
@@ -400,8 +495,9 @@ Two steps aren't in the diagram:
 | `main.py` | Creates the app and registers the routers |
 | `user_models.py` | User data models, roles and validation, the `Token` response |
 | `database.py` | TinyDB database operations |
-| `security.py` | Password hashing and verification, creating login tokens |
+| `security.py` | Password hashing and verification, creating and checking login tokens |
 | `user_service.py` | Business rules, such as "the email must be new" |
+| `dependencies.py` | `get_current_user`: finds the logged-in user for a route |
 | `routers/` | HTTP endpoints |
 
 `security.py` knows nothing about HTTP or TinyDB: it takes text and returns text or a boolean. The route decides that `False` becomes a 401.
@@ -416,7 +512,7 @@ Not as a replacement for hashing on the server. If the server accepted a hash fr
 
 ---
 
-### 9. From login to token: how the pieces fit
+### 11. From login to token: how the pieces fit
 
 The `POST /auth/login` route connects the functions:
 
@@ -448,7 +544,7 @@ Authorization: Bearer <access_token>
 
 **Bearer** means "whoever carries it": the server accepts the token from anyone who has it, so it must only travel over HTTPS.
 
-**Creating tokens protects nothing by itself.** Each protected route must also verify the signature and the expiry before it answers. That part isn't built yet.
+**Creating tokens protects nothing by itself.** Each protected route must also verify the signature and the expiry before it answers. `get_current_user` in `dependencies.py` does this, but no route uses it yet.
 
 **Interview Q:** *Explain token-based login from start to finish.*
 
@@ -460,7 +556,7 @@ The server doesn't store a session. Everything it needs to check the token is in
 
 ---
 
-### 10. `authenticate_user`: three failures, one answer
+### 12. `authenticate_user`: three failures, one answer
 
 ```python
 def authenticate_user(email: str, password: str) -> User | None:
@@ -533,7 +629,7 @@ Not before the password is checked, because that confirms the account exists. Yo
 
 ---
 
-### 11. The 401 and its `WWW-Authenticate` header
+### 13. The 401 and its `WWW-Authenticate` header
 
 ```python
 if user is None:
@@ -581,3 +677,76 @@ The server sends `WWW-Authenticate` with a 401 to say how to log in. The client 
 **Interview Q:** *Calls with a token work in Postman but fail in the browser. Why?*
 
 Probably CORS. `Authorization` triggers a preflight request, and the server must list that header in its allowed headers. Postman isn't a browser, so it doesn't check CORS.
+
+---
+
+### 14. `get_current_user`: a valid token isn't enough
+
+`decode_access_token` proves that **my server created the token** and that it hasn't expired. It doesn't know if the user was deleted or deactivated since then. `get_current_user` adds that check:
+
+```python
+# dependencies.py (docstring left out)
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+
+def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> User:
+    credentials_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    user_id = decode_access_token(token)
+    if user_id is None:
+        raise credentials_error
+    user = get_user_by_id(user_id)
+    if user is None or not user.is_active:
+        raise credentials_error
+    return user
+```
+
+```mermaid
+flowchart TD
+    A["React Frontend"] --> B["Request with Bearer token"]
+    B --> C["Extract JWT"]
+    C --> D["decode_access_token(token)"]
+    D --> E["Valid token?"]
+    E -->|No| N["Return None"]
+    E -->|Yes| F["Extract user ID from sub"]
+    F --> G["Find user by ID"]
+    G --> H["User exists and active?"]
+    H -->|No| X["401 Unauthorized"]
+    N --> X
+    H -->|Yes| Y["Allow authenticated request"]
+```
+
+"Extract JWT" is the job of `oauth2_scheme`. If there is no token to extract, the request stops there with a 401. The diagram doesn't show that.
+
+A route is protected when it asks for the user:
+
+```python
+# General example
+@router.get("/me", response_model=UserRead)
+def me(user: Annotated[User, Depends(get_current_user)]) -> User:
+    return user
+```
+
+My project has no protected route yet, so I tested `get_current_user` with a route like this on a copy:
+
+| Request | Answer | Stopped by |
+|---|---|---|
+| No `Authorization` header, or `Basic ...` | 401, `Not authenticated` | `oauth2_scheme` |
+| The token without the word `Bearer` | 401, `Not authenticated` | `oauth2_scheme` |
+| `Bearer x` | 401, `Could not validate credentials` | `decode_access_token` |
+| Valid token, user deleted | 401, `Could not validate credentials` | `get_user_by_id` |
+| Valid token, user deactivated | 401, `Could not validate credentials` | `is_active` |
+| Valid token, active user | 200 | |
+
+**Express comparison:** an auth middleware that sets `req.user` and calls `next()`, or answers 401.
+
+**Interview Q:** *The token is valid. Why look up the user in the database?*
+
+The token only shows what was true at login. The account may have been deleted or deactivated since then. The lookup also gives the route the current role.
+
+**Interview Q:** *Walk me through a request to a protected route.*
+
+The client sends `Authorization: Bearer <token>`. The server takes out the token, checks the signature and expiry, reads the user id from `sub`, and loads the user. If any step fails, the answer is a 401. If not, the route runs with that user.
