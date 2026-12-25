@@ -410,19 +410,20 @@ const data = await response.json();   // { access_token: "...", token_type: "bea
 
 **Gotcha: don't build the text by hand.** In a form, `+` means a space and `&` starts a new field. With the email `a+b@example.com` and the password `p&q+1`, a hand-built body gave a 401. `URLSearchParams` encodes them (`a%2Bb%40example.com`), and the login worked.
 
-**Why accept a form at all?** The **Authorize** button in FastAPI's `/docs` page sends the login this way. The form alone doesn't show the button: it appears when a route depends on an `OAuth2PasswordBearer`. My project has one in `dependencies.py`, but no route uses it yet:
+**Why accept a form at all?** The **Authorize** button in FastAPI's `/docs` page sends the login this way. The form alone doesn't show the button: it appears when a route depends on an `OAuth2PasswordBearer`. In my project, `GET /auth/me` does, through `get_current_user`:
 
 ```python
-# General example
-from fastapi.security import OAuth2PasswordBearer
-
+# dependencies.py
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
-@app.get("/me")
-def me(token: Annotated[str, Depends(oauth2_scheme)]): ...
+def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> User: ...
+
+# routers/auth.py
+@router.get("/me", response_model=UserRead)
+def read_me(user: Annotated[User, Depends(get_current_user)]) -> User: ...
 ```
 
-It reads the token from the `Authorization` header, and answers 401 if there is none. It does **not** check the token: `get_current_user` does that next, as this project's authentication notes explain.
+`oauth2_scheme` reads the token from the `Authorization` header, and answers 401 if there is none. It does **not** check the token: `get_current_user` does that next, as this project's authentication notes explain.
 
 **Other ways to read a form:** `Annotated[str, Form()]` for one field, or `Annotated[LoginForm, Form()]` for a Pydantic model. Neither needs `Depends`.
 

@@ -544,7 +544,7 @@ Authorization: Bearer <access_token>
 
 **Bearer** means "whoever carries it": the server accepts the token from anyone who has it, so it must only travel over HTTPS.
 
-**Creating tokens protects nothing by itself.** Each protected route must also verify the signature and the expiry before it answers. `get_current_user` in `dependencies.py` does this, but no route uses it yet.
+**Creating tokens protects nothing by itself.** Each protected route must also verify the signature and the expiry before it answers. `get_current_user` in `dependencies.py` does this. So far, only `GET /auth/me` uses it.
 
 **Interview Q:** *Explain token-based login from start to finish.*
 
@@ -724,13 +724,13 @@ flowchart TD
 A route is protected when it asks for the user:
 
 ```python
-# General example
+# routers/auth.py (docstring left out)
 @router.get("/me", response_model=UserRead)
-def me(user: Annotated[User, Depends(get_current_user)]) -> User:
+def read_me(user: Annotated[User, Depends(get_current_user)]) -> User:
     return user
 ```
 
-My project has no protected route yet, so I tested `get_current_user` with a route like this on a copy:
+`response_model=UserRead` keeps the password hash out of the answer. I sent `GET /auth/me` different requests:
 
 | Request | Answer | Stopped by |
 |---|---|---|

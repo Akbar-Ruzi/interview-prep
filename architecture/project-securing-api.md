@@ -219,7 +219,8 @@ The imports show who depends on whom:
 flowchart TD
     M["main.py"] --> R["routers/auth.py, routers/users.py"]
     R --> S["user_service.py"]
-    DEP["dependencies.py<br/>get_current_user"] --> S
+    R --> DEP["dependencies.py<br/>get_current_user"]
+    DEP --> S
     R --> SEC["security.py"]
     DEP --> SEC
     S --> SEC
@@ -227,7 +228,7 @@ flowchart TD
     S --> MOD["user_models.py"]
 ```
 
-(Shortened: routers and `dependencies.py` also import `user_models.py`. No route uses `get_current_user` yet.)
+(Shortened: routers and `dependencies.py` also import `user_models.py`. Only `routers/auth.py` uses `get_current_user` so far, for `GET /auth/me`.)
 
 **All arrows point down, and none point back up.** The files at the bottom don't know who uses them, so a change in a route can't break them. I checked it: loading `user_service.py` doesn't load FastAPI at all.
 
