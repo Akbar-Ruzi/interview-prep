@@ -397,7 +397,8 @@ Two steps aren't in the diagram:
 
 | File | Responsibility |
 |---|---|
-| `user_models.py` | User data models, roles and validation |
+| `main.py` | Creates the app and registers the routers |
+| `user_models.py` | User data models, roles and validation, the `Token` response |
 | `database.py` | TinyDB database operations |
 | `security.py` | Password hashing and verification, creating login tokens |
 | `user_service.py` | Business rules, such as "the email must be new" |
@@ -473,12 +474,17 @@ def authenticate_user(email: str, password: str) -> User | None:
 
 ```mermaid
 flowchart TD
-    A["POST /auth/login"] --> B{"Does the user exist, and is the account active?"}
-    B -->|No| X["401 Unauthorized"]
-    B -->|Yes| C{"Is the password correct?"}
-    C -->|No| X
-    C -->|Yes| D["Create JWT access token"]
-    D --> E["Return Token response"]
+    A["Frontend submits email and password"] --> B["POST /auth/login"]
+    B --> C["auth.py"]
+    C --> D["user_service.authenticate_user"]
+    D --> E["Find user by email"]
+    E --> F["User exists and active?"]
+    F -->|No| X["401 Unauthorized"]
+    F -->|Yes| G["Verify password with bcrypt"]
+    G --> H["Password correct?"]
+    H -->|No| X
+    H -->|Yes| I["Create JWT access token"]
+    I --> J["Return Token response"]
 ```
 
 | Failure reason | Response |
@@ -488,6 +494,8 @@ flowchart TD
 | Account is deactivated | 401, `Incorrect email or password` |
 
 One shared answer makes **user enumeration** harder: finding out which emails have an account.
+
+An empty email or password never gets this far: FastAPI answers 422, `Field required`, before `login` runs. That reveals nothing about the account.
 
 - **`or` protects `user.is_active`.** If `user` is `None`, Python stops there and never reads `.is_active`, which would raise an `AttributeError`.
 - **`None`, not an error.** The service doesn't know about HTTP. The route turns `None` into the 401.
@@ -549,6 +557,15 @@ WWW-Authenticate: Bearer
 |---|---|---|
 | `WWW-Authenticate: Bearer` | Server → client | "Use a bearer token" |
 | `Authorization: Bearer <token>` | Client → server | "Here is my token" |
+
+The frontend adds the token to each request:
+
+```ts
+// General example
+const response = await fetch("http://localhost:8000/suppliers", {
+  headers: { Authorization: `Bearer ${accessToken}` },
+});
+```
 
 **From a browser, CORS must allow the token header.** My API allows only `Content-Type`, so a browser request with `Authorization` is stopped: the preflight gets a 400, `Disallowed CORS headers`. The login works, because it doesn't send that header. Before a frontend calls a protected route, the setting must become:
 

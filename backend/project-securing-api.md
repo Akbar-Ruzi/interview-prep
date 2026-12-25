@@ -340,6 +340,15 @@ form: OAuth2PasswordRequestForm = Depends()                                     
 
 FastAPI recommends the `Annotated` style.
 
+**How to read the two forms:**
+
+| Code | Read it as |
+|---|---|
+| `x: Annotated[SomeClass, Depends()]` | FastAPI, create a `SomeClass` object from the request and pass it in |
+| `x: Annotated[SomeType, Depends(some_function)]` | FastAPI, call `some_function` and pass in what it returns |
+
+**Three words to keep apart:** `OAuth2PasswordRequestForm` is the **class**, and `form` is an **instance** (object) of it. `Depends()` only **declares** what is needed. FastAPI's dependency injection system creates the object and passes it in.
+
 **Why does `register_user(body: UserCreate)` not need `Depends`?** FastAPI creates that object too, but by another rule: a Pydantic model as a parameter means "read the JSON body". `OAuth2PasswordRequestForm` is a normal class, so FastAPI must be told what to do with it.
 
 | | Registration | Login |
@@ -395,18 +404,35 @@ const data = await response.json();   // { access_token: "...", token_type: "bea
 |---|---|
 | Form with the right email and password | 200 and the token |
 | Form with a wrong password | 401 |
-| Form without `password` | 422, `Field required` |
+| Username or password missing, or left empty | 422, `Field required` |
+| Only spaces in both fields | 401 |
 | The same data as JSON | 422, `Field required` for both fields |
 
 **Gotcha: don't build the text by hand.** In a form, `+` means a space and `&` starts a new field. With the email `a+b@example.com` and the password `p&q+1`, a hand-built body gave a 401. `URLSearchParams` encodes them (`a%2Bb%40example.com`), and the login worked.
 
-**Why accept a form at all?** The **Authorize** button in FastAPI's `/docs` page sends the login this way. The form alone doesn't show the button: it appears when a route uses `OAuth2PasswordBearer(tokenUrl="auth/login")`, which this project doesn't have yet.
+**Why accept a form at all?** The **Authorize** button in FastAPI's `/docs` page sends the login this way. The form alone doesn't show the button: it appears when a route depends on an `OAuth2PasswordBearer`, which this project doesn't have yet:
+
+```python
+# General example
+from fastapi.security import OAuth2PasswordBearer
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+@app.get("/me")
+def me(token: Annotated[str, Depends(oauth2_scheme)]): ...
+```
+
+It reads the token from the `Authorization` header, and answers 401 if there is none. It does **not** check the token: a `get_current_user` dependency usually does that next.
 
 **Other ways to read a form:** `Annotated[str, Form()]` for one field, or `Annotated[LoginForm, Form()]` for a Pydantic model. Neither needs `Depends`.
 
 **Interview Q:** *Your login gets a 422 "Field required", but the frontend sends both fields. What do you check?*
 
 The request format. `OAuth2PasswordRequestForm` reads form data, so a JSON body looks empty to it. The field must also be named `username`, not `email`.
+
+**Interview Q:** *A user leaves the password empty. Is that a 401 or a 422?*
+
+A 422. FastAPI treats an empty form field as missing, so the request is rejected before the login code runs. A 401 means the fields were filled in, but the login was wrong.
 
 **Interview Q:** *Why is the field called `username` when users log in with an email?*
 
