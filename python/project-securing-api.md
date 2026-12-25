@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, uv 0.13, pytest 9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `Field` limits, `field_validator` modes, `response_model` and `os.getenv`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `[project.scripts]`, `uv run start`, the uv build backend, and what a decorator is (`f = decorator(f)`); the *Supplier Directory API* notes, which cover `str, Enum`, `**` unpacking, `Field` limits, `field_validator` modes, `response_model` and `os.getenv`; and the *StackMeet* authentication notes, which cover bcrypt hashing and mass assignment.
 > Snippets come from the project's `pyproject.toml`, `uv.lock`, `tests/`, and `user_models.py`, `user_service.py` and `security.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
@@ -43,6 +43,12 @@
 
 16. A number from `.env` is text: check it before `int()`
 17. `timedelta`: a length of time
+
+**Types and models**
+
+18. `Literal["bearer"]`: a default value is not a limit
+19. `Annotated`: a type plus extra information
+20. `User(**record)`: from a database record to an object
 
 Python ↔ JavaScript cheat sheet at the end.
 
@@ -817,6 +823,126 @@ datetime  -  datetime   =  timedelta      14:30 - 14:00  = 30 min
 
 ---
 
+## Types and models
+
+### 18. `Literal["bearer"]`: a default value is not a limit
+
+`Literal` allows only the exact values you list.
+
+```python
+class Token(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+```
+
+| Part | Meaning |
+|---|---|
+| `token_type` | Field name |
+| `: Literal["bearer"]` | Only `"bearer"` is allowed |
+| `= "bearer"` | Used when the value is left out |
+
+My first version was `token_type: str = "bearer"`. That only sets a default, and any other text was still accepted:
+
+```python
+# General example
+Token(access_token="abc123").token_type                    # 'bearer' in both versions
+Token(access_token="abc123", token_type="something_else")
+# with str:      accepted
+# with Literal:  ValidationError: Input should be 'bearer'
+```
+
+| Declaration | Allowed values | If left out |
+|---|---|---|
+| `token_type: str` | Any text | Error: required |
+| `token_type: str = "bearer"` | Any text | `"bearer"` |
+| `token_type: Literal["bearer"]` | Only `"bearer"` | Error: required |
+| `token_type: Literal["bearer"] = "bearer"` | Only `"bearer"` | `"bearer"` |
+
+- **Upper and lower case matter:** `"Bearer"` is rejected.
+- **Only checked when the object is created.** `token.token_type = "zzz"` afterwards is accepted, unless the model sets `validate_assignment=True`.
+- **In a normal function, `Literal` checks nothing at runtime.** Only Pydantic and type checkers use it.
+
+**`Literal` or `Enum`?** `Literal` is short and fits one or two fixed values in one place. An `Enum` such as `Role` fits a set of names used in many files, because you can write `Role.ADMIN` and loop over the members.
+
+**TypeScript comparison:** a literal type, `token_type: "bearer"`. In Zod, `z.literal("bearer").default("bearer")`.
+
+**Interview Q:** *What's the difference between `x: str = "bearer"` and `x: Literal["bearer"] = "bearer"`?*
+
+Both use `"bearer"` when nothing is given. The first accepts any other text; the second accepts only `"bearer"`. The part after `:` says what's allowed, and the part after `=` is the default.
+
+---
+
+### 19. `Annotated`: a type plus extra information
+
+`Annotated[Type, extra]` attaches extra information to a type. **Python itself ignores the extra part.** A library can read it and act on it.
+
+```python
+# General example
+from typing import Annotated, get_type_hints
+
+def greet(email: Annotated[str, "User email address"]): ...
+
+get_type_hints(greet)                         # {'email': <class 'str'>}
+get_type_hints(greet, include_extras=True)    # {'email': Annotated[str, 'User email address']}
+```
+
+| Example | Who reads the extra part |
+|---|---|
+| `Annotated[str, "User email address"]` | Nobody: it works like a comment |
+| `Annotated[str, Field(min_length=1)]` | Pydantic: checks the length |
+| `Annotated[OAuth2PasswordRequestForm, Depends()]` | FastAPI: creates the object and passes it in |
+
+To a type checker, the parameter is simply the first type, so `form.username` is still checked and autocompleted.
+
+**Why FastAPI prefers it over `form: X = Depends()`:** in the older style, `Depends()` sits in the place of a default value. If you call the function yourself in a test and forget the argument, Python passes the `Depends` object and the error appears later. With `Annotated`, Python says at once that the argument is missing.
+
+**TypeScript comparison:** there's no direct equivalent, because types are removed before the code runs. In NestJS, parameter decorators such as `@Body()` do a similar job.
+
+**Interview Q:** *What does `Annotated` do at runtime?*
+
+Nothing by itself. It keeps the extra information next to the type, and libraries such as FastAPI and Pydantic read it.
+
+---
+
+### 20. `User(**record)`: from a database record to an object
+
+TinyDB returns a dict with plain JSON values. `User(**record)` checks it and converts each value to the type in the model:
+
+```python
+def get_user_by_email(email: str) -> User | None:
+    try:
+        email = normalize_email(email)
+    except ValueError:
+        return None  # not a valid email, so no user can have it
+    record = database.find_user_by_email(email)
+    return User(**record) if record else None
+```
+
+| Field | In TinyDB (JSON) | In `User` |
+|---|---|---|
+| `id`, `email`, `hashed_password` | text | `str` |
+| `is_active` | `true` | `bool` |
+| `role` | `"user"` | `Role.USER` |
+| `created_at` | `"2026-12-25T17:17:23.767542Z"` | `datetime` |
+
+`model_dump(mode="json")` does the opposite when saving.
+
+**A missing required field breaks the login.** `is_active` and `role` have defaults, but `created_at` doesn't. I removed it from one stored user and logged in: the API answered with a 500, although the login never uses that field.
+
+```text
+1 validation error for User
+created_at
+  Field required [type=missing, ...]
+```
+
+So adding a required field to a stored model breaks every **old** record. Give the new field a default, or update the old records first (a **migration**).
+
+**Interview Q:** *You add a required field to a model, and existing users get a 500 at login. Why?*
+
+Their stored records don't have the field, so creating the model from the record fails. Add a default value, or run a migration that fills the field in the old records.
+
+---
+
 ## Python ↔ JavaScript cheat sheet
 
 | Python | JavaScript |
@@ -833,3 +959,4 @@ datetime  -  datetime   =  timedelta      14:30 - 14:00  = 30 min
 | `pytest` | `jest` |
 | `os.getenv("X")` | `process.env.X` |
 | `now + timedelta(minutes=30)` | `new Date(Date.now() + 30 * 60 * 1000)` |
+| `Literal["bearer"]` | `"bearer"` (a TypeScript literal type) |

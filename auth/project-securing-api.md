@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, passlib (installed through `libpass`) with bcrypt, python-jose 3.5 for JWTs, TinyDB.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`.
-> Snippets come from `services/api/security.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions, and that login timing can reveal an email; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`. This project's backend notes explain `Depends` and the login form.
+> Snippets come from `security.py`, `user_service.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
 
@@ -23,6 +23,8 @@
 
 8. Registration and login, step by step
 9. From login to token: how the pieces fit
+10. `authenticate_user`: three failures, one answer
+11. The 401 and its `WWW-Authenticate` header
 
 ---
 
@@ -369,7 +371,7 @@ A default in the code is known to anyone who can read the code, and the app woul
 
 ### 8. Registration and login, step by step
 
-Registration is built. The login route comes next in the project.
+Both routes are built: `POST /users` and `POST /auth/login`.
 
 ```mermaid
 flowchart TD
@@ -415,7 +417,7 @@ Not as a replacement for hashing on the server. If the server accepted a hash fr
 
 ### 9. From login to token: how the pieces fit
 
-The functions exist. The `POST /auth/login` route that connects them comes next in the project.
+The `POST /auth/login` route connects the functions:
 
 ```mermaid
 flowchart TD
@@ -426,6 +428,13 @@ flowchart TD
     E["<b>security.py</b><br/>create_access_token(user.id)"]
     F["<b>Client</b><br/>Receives the JWT access token"]
     A --> B --> C --> D --> E --> F
+```
+
+```python
+# routers/auth.py, after the user was found and the password checked
+access_token = create_access_token(user.id)
+token = Token(access_token=access_token)
+return token      # {"access_token": "eyJ...", "token_type": "bearer"}
 ```
 
 The diagram shows a successful login. If the user doesn't exist or the password is wrong, the flow stops with a 401 and no token is created.
@@ -447,3 +456,111 @@ The client sends the email and password. The server finds the user, verifies the
 **Interview Q:** *Why is this called stateless authentication?*
 
 The server doesn't store a session. Everything it needs to check the token is in the token and the secret, so any copy of the server with the same secret can verify it.
+
+---
+
+### 10. `authenticate_user`: three failures, one answer
+
+```python
+def authenticate_user(email: str, password: str) -> User | None:
+    user = get_user_by_email(email)
+    if user is None or not user.is_active:
+        return None
+    if not verify_password(password, user.hashed_password):
+        return None
+    return user
+```
+
+```mermaid
+flowchart TD
+    A["POST /auth/login"] --> B{"Does the user exist, and is the account active?"}
+    B -->|No| X["401 Unauthorized"]
+    B -->|Yes| C{"Is the password correct?"}
+    C -->|No| X
+    C -->|Yes| D["Create JWT access token"]
+    D --> E["Return Token response"]
+```
+
+| Failure reason | Response |
+|---|---|
+| Email doesn't exist | 401, `Incorrect email or password` |
+| Password is incorrect | 401, `Incorrect email or password` |
+| Account is deactivated | 401, `Incorrect email or password` |
+
+One shared answer makes **user enumeration** harder: finding out which emails have an account.
+
+- **`or` protects `user.is_active`.** If `user` is `None`, Python stops there and never reads `.is_active`, which would raise an `AttributeError`.
+- **`None`, not an error.** The service doesn't know about HTTP. The route turns `None` into the 401.
+- **Text that isn't an email** also gives a 401: `get_user_by_email` catches the validation error and returns `None`.
+
+**The time still gives it away.** bcrypt only runs when the user exists and is active. I measured the login route:
+
+| Login attempt | Time |
+|---|---|
+| Unknown email, or deactivated account | About 1 ms |
+| Wrong password | About 163 ms |
+
+An attacker who measures this can tell which emails have an active account. The usual fix is to always run bcrypt once, with a fake hash when there's no user:
+
+```python
+# General example
+DUMMY_HASH = hash_password("no user has this password")
+
+user = get_user_by_email(email)
+password_ok = verify_password(password, user.hashed_password if user else DUMMY_HASH)
+if user is None or not user.is_active or not password_ok:
+    return None
+return user
+```
+
+With this version, both cases took the same time. My project doesn't have it yet. Registration also reveals emails, because a used email gets a 409. Limiting the number of attempts (**rate limiting**) helps against both.
+
+**Interview Q:** *All login errors return the same message. Can an attacker still find out which emails exist?*
+
+Yes, by timing. If the server skips the slow password check for unknown emails, those answers come back much faster. Run the check against a dummy hash so every attempt takes about the same time, and limit the number of attempts.
+
+**Interview Q:** *Should a deactivated user see "Your account is deactivated"?*
+
+Not before the password is checked, because that confirms the account exists. You can show it after a correct password, or keep one message for everything, as here.
+
+---
+
+### 11. The 401 and its `WWW-Authenticate` header
+
+```python
+if user is None:
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Incorrect email or password",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+```
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+
+{"detail": "Incorrect email or password"}
+```
+
+`WWW-Authenticate` tells the client which kind of login the server expects. The HTTP standard says a 401 must include it. `HTTPException` adds it only if you pass `headers`.
+
+| Header | Direction | Purpose |
+|---|---|---|
+| `WWW-Authenticate: Bearer` | Server → client | "Use a bearer token" |
+| `Authorization: Bearer <token>` | Client → server | "Here is my token" |
+
+**From a browser, CORS must allow the token header.** My API allows only `Content-Type`, so a browser request with `Authorization` is stopped: the preflight gets a 400, `Disallowed CORS headers`. The login works, because it doesn't send that header. Before a frontend calls a protected route, the setting must become:
+
+```python
+# General example
+allow_headers=["Content-Type", "Authorization"]
+```
+
+**Interview Q:** *What's the difference between `WWW-Authenticate` and `Authorization`?*
+
+The server sends `WWW-Authenticate` with a 401 to say how to log in. The client sends `Authorization` with its token or credentials.
+
+**Interview Q:** *Calls with a token work in Postman but fail in the browser. Why?*
+
+Probably CORS. `Authorization` triggers a preflight request, and the server must list that header in its allowed headers. Postman isn't a browser, so it doesn't check CORS.

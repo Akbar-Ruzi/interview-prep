@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, TinyDB 4.9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Supplier Directory API* notes, which cover `APIRouter`, `response_model`, `HTTPException` and the data access layer; the *StackMeet* notes, which cover 409 Conflict and why a unique index beats "check, then insert"; and this project's Python notes, which cover the `UserCreate`, `User` and `UserRead` models and custom exceptions.
-> Snippets come from `services/api/user_service.py` and `services/api/routers/users.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Supplier Directory API* notes, which cover `APIRouter`, `response_model`, `HTTPException` and the data access layer; the *StackMeet* notes, which cover 409 Conflict and why a unique index beats "check, then insert"; this project's Python notes, which cover the `UserCreate`, `User` and `UserRead` models, custom exceptions and `Annotated`; and the *Talent Pipeline Tracker* notes, which cover `URLSearchParams`.
+> Snippets come from `services/api/user_service.py`, and `users.py` and `auth.py` in `services/api/routers/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
 
 ## Contents
 
@@ -11,6 +11,9 @@
 2. The service raises its own error, the route turns it into a 409
 3. `create_user` step by step, and its race condition
 4. Why `-> User` when `response_model=UserRead`?
+5. Dependency injection and `Depends`
+6. `Annotated[OAuth2PasswordRequestForm, Depends()]`, piece by piece
+7. The login is a form, not JSON
 
 ---
 
@@ -59,7 +62,7 @@ flowchart TD
 | Service | What should happen? |
 | Database module | How is the data stored and found? |
 
-**Why the supplier routes have no service.** They call `database.py` directly, because they have few rules. Users have several: the email must be new, the password must be hashed, and the role is always `user`. Login will need `get_user_by_email` too, so the logic belongs in one shared place.
+**Why the supplier routes have no service.** They call `database.py` directly, because they have few rules. Users have several: the email must be new, the password must be hashed, and the role is always `user`. Login uses `get_user_by_email` too, so the logic belongs in one shared place.
 
 **Express comparison:** the same as routes or controllers → services → repositories.
 
@@ -227,3 +230,184 @@ The function really returns a `User`, so the annotation is honest and the type c
 **Interview Q:** *Someone removes `response_model=UserRead` and leaves `-> User`. What breaks?*
 
 No error appears, but the API starts returning `hashed_password`. A test that checks the hash isn't in the response would catch it.
+
+---
+
+### 5. Dependency injection and `Depends`
+
+**Dependency injection** (DI) means a function **receives** the objects it needs from outside, instead of creating them itself.
+
+- **Dependency:** something a function needs to do its job.
+- **Injection:** giving it that thing from outside.
+
+```python
+# General example
+# Without DI: the function creates its own database
+def get_users():
+    database = Database()
+    return database.get_all_users()
+
+# With DI, by hand: the caller passes it in
+def get_users(database: Database):
+    return database.get_all_users()
+
+get_users(Database())
+```
+
+With `Depends`, FastAPI is the caller. It runs `get_database()` for each request and passes the result in:
+
+```python
+# General example
+def get_database():
+    return Database()
+
+
+@app.get("/users")
+def get_users(database: Annotated[Database, Depends(get_database)]):
+    return database.get_all_users()
+```
+
+| Benefit | Why |
+|---|---|
+| Reusability | Many endpoints can share one dependency |
+| Separation of concerns | Each function does its own job |
+| Testability | A real dependency can be replaced with a fake one |
+| Maintainability | Shared logic changes in one place |
+| Less repeated code | FastAPI does the calling |
+
+Common dependencies are a database connection, the logged-in user, permission checks and form data.
+
+**In a test, replace the dependency** without touching the route:
+
+```python
+# General example
+app.dependency_overrides[get_database] = lambda: FakeDatabase()
+```
+
+**Called once per request.** If two dependencies of the same request both need `get_database`, FastAPI calls it once and shares the result.
+
+**JavaScript comparison:** passing `api` as a parameter, `getUsers(api)`, instead of writing `new ApiService()` inside the function. A test can then pass a mock: `getUsers(mockApi)`. Express has no built-in DI: middleware that sets `req.user` does a similar job.
+
+**Interview Q:** *What is dependency injection?*
+
+A function gets what it needs from outside instead of creating it. The function doesn't depend on how the object is made, so you can reuse it and test it with a fake.
+
+**Interview Q:** *What does `Depends` do in FastAPI?*
+
+It marks a parameter as a dependency. For each request, FastAPI calls the given function or class, fills in its inputs from the request, and passes the result to the route.
+
+---
+
+### 6. `Annotated[OAuth2PasswordRequestForm, Depends()]`, piece by piece
+
+```python
+@router.post("/login", response_model=Token)
+def login(form: Annotated[OAuth2PasswordRequestForm, Depends(OAuth2PasswordRequestForm)]) -> Token:
+    user = user_service.authenticate_user(form.username, form.password)
+```
+
+| Part | Meaning |
+|---|---|
+| `form` | The parameter that receives the object |
+| `Annotated[type, extra]` | Joins a type with extra information |
+| `OAuth2PasswordRequestForm` | The class: what type of object is needed |
+| `Depends(...)` | Tells FastAPI to create that object and pass it in |
+
+```mermaid
+flowchart TD
+    A["POST /auth/login request"] --> B["Extract and validate form fields"]
+    B --> C["Create OAuth2PasswordRequestForm instance"]
+    C --> D["Inject instance into login function"]
+    D --> E["Execute login logic"]
+```
+
+It's as if FastAPI ran this for each request:
+
+```python
+# General example
+form = OAuth2PasswordRequestForm(username="akbar@example.com", password="MyPassword123")
+login(form)
+```
+
+**`Depends()` can be empty.** A class can be called like a function, so FastAPI can use the type itself as the dependency. These three do the same thing:
+
+```python
+# General example
+form: Annotated[OAuth2PasswordRequestForm, Depends(OAuth2PasswordRequestForm)]   # explicit
+form: Annotated[OAuth2PasswordRequestForm, Depends()]                            # short
+form: OAuth2PasswordRequestForm = Depends()                                      # older style
+```
+
+FastAPI recommends the `Annotated` style.
+
+**Why does `register_user(body: UserCreate)` not need `Depends`?** FastAPI creates that object too, but by another rule: a Pydantic model as a parameter means "read the JSON body". `OAuth2PasswordRequestForm` is a normal class, so FastAPI must be told what to do with it.
+
+| | Registration | Login |
+|---|---|---|
+| Parameter | `body: UserCreate` | `form: Annotated[..., Depends(...)]` |
+| Pydantic model | Yes | No |
+| Request format | JSON | Form data |
+| Needs `Depends` | No | Yes |
+
+**What if it's wrong?**
+
+- **`Depends` missing on the login form:** the app doesn't start. `FastAPIError: Invalid args for response field! Hint: check that <class '...OAuth2PasswordRequestForm'> is a valid Pydantic field type.`
+- **`Depends()` added to a Pydantic model:** the app starts, but the fields are now read from the **URL**: `POST /users?email=...&password=...`. A password in a URL ends up in server logs.
+
+**Interview Q:** *Why is `Depends()` empty in `Annotated[SomeClass, Depends()]`?*
+
+It's a shortcut. With no argument, FastAPI uses the annotated class itself as the dependency, so you don't write its name twice.
+
+**Interview Q:** *FastAPI also creates the `UserCreate` object. Why does only the login form need `Depends`?*
+
+`UserCreate` is a Pydantic model, and FastAPI reads those from the JSON body by default. `OAuth2PasswordRequestForm` is a normal class that describes form fields, so `Depends` tells FastAPI to call it and fill in its parameters.
+
+---
+
+### 7. The login is a form, not JSON
+
+`OAuth2PasswordRequestForm` follows the OAuth2 standard's "password" login. The standard says the data is sent as a **form**, with fields named `username` and `password`. This app logs in with an email, so the email goes in `username`.
+
+```text
+Registration (JSON)                          Login (form)
+Content-Type: application/json               Content-Type: application/x-www-form-urlencoded
+
+{                                            username=akbar%40example.com&password=MyPassword123
+  "email": "akbar@example.com",
+  "password": "MyPassword123"
+}
+```
+
+From a React or Next.js frontend:
+
+```ts
+// General example
+const response = await fetch("http://localhost:8000/auth/login", {
+  method: "POST",
+  body: new URLSearchParams({ username: email, password }),
+});
+const data = await response.json();   // { access_token: "...", token_type: "bearer" }
+```
+
+`fetch` sets the form `Content-Type` by itself when the body is a `URLSearchParams`.
+
+| Request to `/auth/login` | Response |
+|---|---|
+| Form with the right email and password | 200 and the token |
+| Form with a wrong password | 401 |
+| Form without `password` | 422, `Field required` |
+| The same data as JSON | 422, `Field required` for both fields |
+
+**Gotcha: don't build the text by hand.** In a form, `+` means a space and `&` starts a new field. With the email `a+b@example.com` and the password `p&q+1`, a hand-built body gave a 401. `URLSearchParams` encodes them (`a%2Bb%40example.com`), and the login worked.
+
+**Why accept a form at all?** The **Authorize** button in FastAPI's `/docs` page sends the login this way. The form alone doesn't show the button: it appears when a route uses `OAuth2PasswordBearer(tokenUrl="auth/login")`, which this project doesn't have yet.
+
+**Other ways to read a form:** `Annotated[str, Form()]` for one field, or `Annotated[LoginForm, Form()]` for a Pydantic model. Neither needs `Depends`.
+
+**Interview Q:** *Your login gets a 422 "Field required", but the frontend sends both fields. What do you check?*
+
+The request format. `OAuth2PasswordRequestForm` reads form data, so a JSON body looks empty to it. The field must also be named `username`, not `email`.
+
+**Interview Q:** *Why is the field called `username` when users log in with an email?*
+
+The OAuth2 standard fixes the name. The value can be any identifier, so the route passes `form.username` as the email.
