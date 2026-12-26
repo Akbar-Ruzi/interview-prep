@@ -3,18 +3,20 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
 1. The big picture: one page to review before an interview
 2. `get_db` with `yield`: one session per request
-3. The whole life of a request, from React to Supabase and back
-4. Two dependencies in one route, and passing the session on
-5. Table model or schema: `table=True` doesn't validate
-6. `POST /inventory/orders/inbound`: three inputs become one row
-7. `POST /inventory/orders/outbound`: check everything, then save
-8. One list from two tables
+3. `lifespan`: code that runs once, at the start and at the end
+4. From `uvicorn` to ready: what happens when the app starts
+5. The whole life of a request, from React to Supabase and back
+6. Two dependencies in one route, and passing the session on
+7. Table model or schema: `table=True` doesn't validate
+8. `POST /inventory/orders/inbound`: three inputs become one row
+9. `POST /inventory/orders/outbound`: check everything, then save
+10. One list from two tables
 
 ---
 
@@ -65,7 +67,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine, `get_db` and the three tables were written. The inventory schemas, routes and service were not.
+On December 26, 2026, the login, the engine, `get_db`, the three tables and their creation at startup were written. The inventory schemas, routes and service were not.
 
 **Four things to remember:**
 
@@ -123,7 +125,154 @@ The code after `yield` runs when the route is finished, so the session is always
 
 ---
 
-### 3. The whole life of a request, from React to Supabase and back
+### 3. `lifespan`: code that runs once, at the start and at the end
+
+The **lifespan** of an app is the time between its start and its stop. FastAPI lets you run code at both ends, with one function:
+
+```python
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    """Before the first request, create the inventory tables that do not exist yet."""
+    SQLModel.metadata.create_all(engine)
+    yield
+
+
+app = FastAPI(title="HealthCore API", lifespan=lifespan)
+```
+
+```mermaid
+flowchart TD
+    A["Start FastAPI application"] --> B["Execute code before yield"]
+    B --> C["Startup completed"]
+    C --> D["yield — pause lifespan function"]
+    D --> E["Application handles HTTP requests"]
+    E --> F["Application receives shutdown signal"]
+    F --> G["Resume lifespan function"]
+    G --> H["Execute code after yield"]
+    H --> I["Application stopped"]
+```
+
+The project has nothing after `yield`. With cleanup, it would look like this (general example):
+
+```python
+    SQLModel.metadata.create_all(engine)
+    try:
+        yield
+    finally:
+        engine.dispose()        # closes the connections in the pool
+```
+
+**`lifespan=lifespan`, without brackets.** FastAPI calls it later and passes the app in. `lifespan()` fails at once: `missing 1 required positional argument: 'app'`. The parameter must be there, even if the function doesn't use it.
+
+**The same `yield` idea, on two levels:**
+
+| | `lifespan` | `get_db` |
+|---|---|---|
+| Runs | Once per app start | Once per request that asks for it |
+| Before `yield` | Create the tables | Open a session |
+| Gives | Nothing | A `Session` |
+| After `yield` | Clean up the app | Close the session |
+
+```mermaid
+flowchart TD
+    A["Application startup"] --> B["lifespan()"]
+    B --> C["Create missing inventory tables"]
+    C --> D["yield — application ready"]
+    D --> R1["Request 1"] --> S1["get_db creates Session 1"] --> O1["Execute database operations"] --> X1["Close Session 1"]
+    D --> R2["Request 2"] --> S2["get_db creates Session 2"] --> O2["Execute database operations"] --> X2["Close Session 2"]
+    D --> R3["Request 3"] --> S3["get_db creates Session 3"] --> O3["Execute database operations"] --> X3["Close Session 3"]
+    X1 --> E["Application continues running"]
+    X2 --> E
+    X3 --> E
+    E --> F["Server shutdown"]
+    F --> G["Resume lifespan after yield"]
+```
+
+**Does the code after `yield` always run?** I stopped a small server in three ways:
+
+| How it stopped | Code after `yield` |
+|---|---|
+| Ctrl+C | Runs |
+| Normal stop signal (`SIGTERM`), used by Docker and hosting services | Runs |
+| Killed (`SIGKILL`), or a power cut | **Doesn't run** |
+
+So don't save important data only there.
+
+**Three gotchas:**
+
+- **In tests, `TestClient(app)` alone doesn't run it.** Only `with TestClient(app) as client:` does. That can be useful: tests without `with` don't touch the real database at startup.
+- **With several workers, it runs once in each.** I let two processes call `create_all` on an empty database at exactly the same moment, 10 times. One of them failed every time with a `UniqueViolation`. Migrations as a separate step before the start avoid this.
+- **The old way is `@app.on_event("startup")`.** It's deprecated. If an app has both, `on_event` is ignored **without a warning**.
+
+**Express comparison:** `await createTables(); app.listen(3000)` for the start, and `process.on("SIGTERM", ...)` for the end.
+
+**Interview Q:** *Where do you put code that must run once when a FastAPI app starts?*
+
+In the `lifespan` function. The part before `yield` runs before the first request, and the part after it runs at shutdown. I pass the function to `FastAPI(lifespan=...)`.
+
+**Interview Q:** *What's the difference between `lifespan` and a dependency with `yield`?*
+
+The scope. `lifespan` runs once for the whole app, for shared things such as tables or a connection pool. A dependency runs for each request, for things that must not be shared, such as a session.
+
+---
+
+### 4. From `uvicorn` to ready: what happens when the app starts
+
+```mermaid
+flowchart TD
+    A["Start Uvicorn"] --> B["Load main.py"]
+    B --> C1["Import inventory_models.py"] --> D1["Register inventory table definitions"] --> E1["SQLModel.metadata"]
+    B --> C2["Import database.py"] --> D2["Read DATABASE_URL from .env"] --> E2["Create SQLAlchemy engine"]
+    E1 --> F["Create FastAPI application"]
+    E2 --> F
+    F --> G["Register lifespan handler"]
+    G --> H["Begin application startup"]
+    H --> I["SQLModel.metadata.create_all(engine)"]
+    I --> J["Connect to Supabase PostgreSQL"]
+    J --> K{"Does each table exist?"}
+    K -->|No| L["Create missing table"]
+    K -->|Yes| M["Keep existing table"]
+    L --> N["All tables checked"]
+    M --> N
+    N --> O["Reach yield"]
+    O --> P["Application ready"]
+    P --> Q["Handle HTTP requests"]
+    Q --> R["Application shutdown"]
+    R --> T["Resume lifespan and finish"]
+```
+
+(The two imports run one after the other, in the order of the lines in `main.py`.)
+
+**There are two phases, and errors look different in each:**
+
+| Phase | What runs | Typical error |
+|---|---|---|
+| **Import** | The top level of every file | `DATABASE_URL is not set`: the app object is never created |
+| **Startup** | `lifespan`, up to `yield` | Wrong password, or the database can't be reached |
+
+I started a server with a wrong database address. Creating the engine was fine, and then `create_all` failed:
+
+```text
+ERROR:    Application startup failed. Exiting.
+```
+
+The process stopped with an error code, and no request was answered.
+
+**Is that good?** It's called **failing fast**. A wrong setting is found when you deploy, not by the first user. The price: the whole API depends on Supabase at the start. While Supabase is down, a restart fails, and then the login and the suppliers, which only need TinyDB, don't work either.
+
+**`create_all` is normal, blocking code inside an `async def`.** That would be bad in a route, because it blocks all other requests. Here there are no requests yet.
+
+**Interview Q:** *What happens when your FastAPI app starts?*
+
+Uvicorn imports `main.py`. The imports register the tables and create the engine, still without a connection. Then the app object is created. At startup, `lifespan` runs: `create_all` connects and creates missing tables. After `yield`, the server accepts requests.
+
+**Interview Q:** *Should an API start when its database is down?*
+
+It depends. Failing fast shows wrong settings immediately, which is good when the API is useless without the database. If other parts can work alone, I let it start and report the problem in a health check route.
+
+---
+
+### 5. The whole life of a request, from React to Supabase and back
 
 ```python
 @router.get("/inventory")                # simplified; the real route is /inventory/products
@@ -184,7 +333,7 @@ In current FastAPI versions, that code runs after the response is sent. If the c
 
 ---
 
-### 4. Two dependencies in one route, and passing the session on
+### 6. Two dependencies in one route, and passing the session on
 
 An inventory route needs to know **who** is asking and needs a **session**. These are two separate dependencies, one for each database:
 
@@ -261,7 +410,7 @@ No, not if I call the function myself. FastAPI only fills in `Depends` for route
 
 ---
 
-### 5. Table model or schema: `table=True` doesn't validate
+### 7. Table model or schema: `table=True` doesn't validate
 
 SQLModel classes look like Pydantic models, so it's tempting to use one class for everything. But a class with `table=True` **skips validation** when you create an object:
 
@@ -317,7 +466,7 @@ Table models don't validate when they're created, and the table and the API need
 
 ---
 
-### 6. `POST /inventory/orders/inbound`: three inputs become one row
+### 8. `POST /inventory/orders/inbound`: three inputs become one row
 
 Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
 
@@ -399,7 +548,7 @@ FastAPI checks the token and loads the user, opens a session and validates the b
 
 ---
 
-### 7. `POST /inventory/orders/outbound`: check everything, then save
+### 9. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -466,7 +615,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 8. One list from two tables
+### 10. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 

@@ -568,10 +568,24 @@ The API isn't the only way to the data: there are scripts, other services and ma
 ### 10. `create_all` only creates missing tables
 
 ```python
-SQLModel.metadata.create_all(engine)      # when the app starts
+SQLModel.metadata.create_all(engine)      # in main.py, when the app starts
 ```
 
-It looks at every model that Python has loaded and creates the tables that don't exist yet. Two surprises:
+**Metadata** is data that describes other data. `SQLModel.metadata` is the list of all tables with their columns, types, keys and indexes. It exists only in Python's memory:
+
+```python
+print(list(SQLModel.metadata.tables))
+# ['medicalsupply', 'supplydelivery', 'supplyconsumption']
+```
+
+`create_all` compares this list with the database and creates the tables that don't exist yet. I logged the SQL:
+
+| Start | What it sent |
+|---|---|
+| First, empty database | 6 `CREATE` commands: 3 tables and 3 indexes |
+| Second | No `CREATE`, only the check. The rows stay |
+
+Two surprises:
 
 **1. A model that wasn't imported doesn't exist for it.** A class adds itself to `SQLModel.metadata` when its file runs. I printed the known tables: `[]` before the classes, and all three after them. With no import, no table is created, and there's **no error**.
 
@@ -961,7 +975,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 engine = create_engine(_database_url(), pool_pre_ping=True)
 ```
 
-**`create_engine` doesn't connect.** This line runs once, when `database.py` is imported. The first connection opens with the first query (**lazy connecting**). I made an engine with a wrong address: no error. Only `connect()` failed, with an `OperationalError`. So "the app starts" doesn't prove that the database works.
+**`create_engine` doesn't connect.** This line runs once, when `database.py` is imported. The first connection opens with the first query (**lazy connecting**). I made an engine with a wrong address: no error. Only `connect()` failed, with an `OperationalError`. So a working `create_engine` line doesn't prove that the database works.
 
 **The problem with a pool: old connections can be dead.** The server may close a connection that wasn't used for a while, or restart. The pool doesn't notice and gives the dead one to the next request.
 
@@ -997,7 +1011,7 @@ Dead connections in the pool. The database closed them while they were unused. `
 
 **Interview Q:** *Your app starts without errors. Is the database reachable?*
 
-Not necessarily. `create_engine` doesn't connect until the first query. To know it at the start, I run `SELECT 1` there or in a health check route.
+Not necessarily. `create_engine` doesn't connect until the first query. In this project it was reachable at that moment, because `create_all` runs a query at startup, and the app stops if it fails. Without something like that, I'd run `SELECT 1` at the start. To know it later, I use a health check route.
 
 ---
 

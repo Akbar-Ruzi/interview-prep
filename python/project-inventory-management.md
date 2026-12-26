@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, decorators and custom exceptions; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The last one is about `created_at` in `inventory_models.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, and the last two are about `main.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -12,6 +12,8 @@
 3. `Iterator[Session]`: the return type of a generator
 4. `get_db` by hand, step by step
 5. `default` or `default_factory`: pass the function, don't call it
+6. Importing a file only for its side effect, and `# noqa: F401`
+7. `@asynccontextmanager`: a context manager from one function
 
 ---
 
@@ -265,3 +267,118 @@ The fix is `items=None`, and then `if items is None: items = []` inside. Pydanti
 **Interview Q:** *All your records have the same `created_at`. What's the likely bug?*
 
 The code uses `default=datetime.now(UTC)`. It ran once, when the app started. It must be `default_factory` with a function.
+
+---
+
+### 6. Importing a file only for its side effect, and `# noqa: F401`
+
+```python
+# Not used by name here: importing the models registers their tables with SQLModel.
+from services.api import inventory_models  # noqa: F401
+```
+
+`inventory_models` is never used in `main.py`. So why import it? Because **an import runs the file**. Each `class ...(SQLModel, table=True)` in it then adds its table to `SQLModel.metadata`. A change that happens elsewhere, just because a file was imported, is an **import side effect**.
+
+```mermaid
+flowchart TD
+    A["main.py"] --> B["Import inventory_models.py"]
+    B --> C["Execute model class definitions"]
+    C --> D1["MedicalSupply"]
+    C --> D2["Delivery model"]
+    C --> D3["Consumption model"]
+    D1 --> E["SQLModel.metadata"]
+    D2 --> E
+    D3 --> E
+```
+
+**What if someone deletes the "unused" line?** If no other file imports the models, `create_all` finds no tables and creates nothing, without an error. That's why the comment above the line is important.
+
+**`# noqa: F401`** speaks to the linter, such as Ruff or Flake8. It changes nothing in Python itself:
+
+| Part | Meaning |
+|---|---|
+| `noqa` | "No quality assurance": don't report this line |
+| `F401` | Only this rule: "imported but unused" |
+
+I ran Ruff on a small file. An unused `import os` was reported as F401, and the import with the comment wasn't. Always name the rule: `# noqa` alone hides **every** problem on that line.
+
+**A file runs only at the first import.** Python remembers loaded files, so a second import doesn't register the tables again.
+
+**JavaScript comparison:** `import "./globals.css"` or `import "./models/User"` in a Mongoose project, where the import registers the model. JavaScript has a form without a name for this. Python doesn't, so the linter needs the comment.
+
+**Interview Q:** *Why would you import a module that you never use?*
+
+For its side effect. Importing runs the file, for example to register database models. I explain it in a comment and turn off the "unused import" rule only for that line, so nobody deletes it.
+
+---
+
+### 7. `@asynccontextmanager`: a context manager from one function
+
+A context manager normally needs a class with two methods. **`contextlib`** has a shorter way: a generator function with a decorator.
+
+| Part of the function | Becomes |
+|---|---|
+| Before `yield` | `__aenter__`: runs when the block starts |
+| The yielded value | The value after `as` |
+| After `yield` | `__aexit__`: runs when the block ends |
+
+General example:
+
+```python
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def door():
+    print("before yield")
+    yield "key"
+    print("after yield")
+
+
+async with door() as key:         # inside another async function
+    print("inside", key)
+```
+
+```text
+before yield
+inside key
+after yield
+```
+
+**How does FastAPI know when to continue after `yield`?** It doesn't have to know about `yield` at all. In simple words, it does this:
+
+```python
+async with lifespan(app):
+    ...                           # the server runs and handles requests
+```
+
+Entering the block runs the first part. When the server stops, the block ends, and the decorator continues the function after `yield`.
+
+**Normal and async:**
+
+| | Normal | Async |
+|---|---|---|
+| Decorator | `@contextmanager` | `@asynccontextmanager` |
+| Function | `def` with `yield` | `async def` with `yield` |
+| Used with | `with` | `async with` |
+| Methods | `__enter__`, `__exit__` | `__aenter__`, `__aexit__` |
+
+Mixing them fails: a normal `with` on the async version raises a `TypeError`.
+
+**`async def` doesn't make the code inside asynchronous.** It only **allows** `await`. In the project's `lifespan`, `create_all` is a normal, blocking call.
+
+**Three rules, all tested:**
+
+- **It must yield exactly once.** If `yield` isn't reached: `RuntimeError: generator didn't yield`.
+- **After an error in the block, a plain line after `yield` doesn't run.** Put cleanup in `try: yield` / `finally:`.
+- **A bare `yield`** gives `None`, which is enough when nobody needs a value.
+
+**The return type `AsyncGenerator[None]`** says that the function yields `None`. The full form is `AsyncGenerator[None, None]`, where the second type is for values that are sent in. The short form is official since Python 3.13. On 3.12, it also worked when I imported it from `collections.abc`, as the project does. From `typing`, it raised a `TypeError`.
+
+**Interview Q:** *How do you write a context manager without a class?*
+
+With `@contextmanager` and a generator function. The code before `yield` is the setup, the yielded value goes to `as`, and the code after `yield` is the cleanup. I put the cleanup in `finally`, so it also runs after an error.
+
+**Interview Q:** *Does `async def` make a slow function fast or non-blocking?*
+
+No. It only allows `await`. A normal blocking call inside it still blocks the event loop, and all other requests wait. I need an async library, or a plain `def` route, which FastAPI runs in a thread.
