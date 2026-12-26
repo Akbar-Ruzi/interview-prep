@@ -1,0 +1,506 @@
+# Database Interview Notes: Inventory Management (PostgreSQL)
+
+> **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
+> **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
+> The project is still a plan, so its code isn't written yet. The snippets follow the plan's models. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+
+## Contents
+
+**From Python classes to tables**
+
+1. What is an ORM? One class, one table
+2. Engine, connection and session
+3. `create_all` only creates missing tables
+
+**Calculating stock**
+
+4. Calculate the stock, don't store it
+5. Two traps with `SUM`: no rows, and joined rows
+6. The N+1 query problem
+
+**Several users at once**
+
+7. Two people take the last units: a transaction isn't enough
+
+**Connecting to a hosted database**
+
+8. The connection string, the driver and the pooler
+9. Supabase's second door: the Data API
+
+---
+
+## From Python classes to tables
+
+### 1. What is an ORM? One class, one table
+
+An **ORM** (object-relational mapper) connects classes to database tables. You work with objects, and the ORM writes the SQL.
+
+| Python | Database |
+|---|---|
+| Class | Table |
+| Object | Row |
+| Attribute | Column |
+
+**SQLModel** is built on two libraries: SQLAlchemy, which does the ORM work, and Pydantic, which describes the data.
+
+```python
+class MedicalSupply(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    sku: str = Field(unique=True)
+    category: str
+    unit: str
+    country: str
+
+
+class SupplyDelivery(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    supply_id: int = Field(foreign_key="medicalsupply.id", index=True)
+    quantity: int
+    vendor_name: str
+    clinic_id: int
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    user_uuid: str
+```
+
+`SupplyConsumption` looks the same, with `consumption_type` instead of `vendor_name`.
+
+```mermaid
+erDiagram
+    MedicalSupply ||--o{ SupplyDelivery : "supply_id"
+    MedicalSupply ||--o{ SupplyConsumption : "supply_id"
+    MedicalSupply {
+        int id PK
+        string name
+        string sku
+        string category
+        string unit
+        string country
+    }
+    SupplyDelivery {
+        int id PK
+        int supply_id FK
+        int quantity
+        string vendor_name
+        int clinic_id
+        datetime created_at
+        string user_uuid
+    }
+    SupplyConsumption {
+        int id PK
+        int supply_id FK
+        int quantity
+        string consumption_type
+        int clinic_id
+        datetime created_at
+        string user_uuid
+    }
+```
+
+One supply has many deliveries and many consumptions: two **one-to-many** relationships.
+
+- **`table=True`** makes a real table. Without it, the class is only a data model.
+- **`foreign_key="medicalsupply.id"`** uses the **table** name, which is the class name in lowercase.
+- **`id` is `None` until it's saved,** because the database chooses the number. In my test it was `None` before `commit()` and `1` after.
+- **`clinic_id` is not a foreign key.** There's no clinics table, so the API checks that it's between 1 and 12.
+- **`user_uuid` is not a foreign key either.** The users are in another database.
+
+Adding a delivery for supply 999 fails, even if the Python code forgot to check:
+
+```text
+ForeignKeyViolation: insert or update on table "supplydelivery" violates foreign key constraint
+DETAIL:  Key (supply_id)=(999) is not present in table "medicalsupply".
+```
+
+**TypeScript comparison:** Prisma or Drizzle. A Mongoose model is similar, but for documents instead of tables.
+
+**Interview Q:** *What is an ORM, and what are its disadvantages?*
+
+It maps classes to tables, so I write Python instead of most SQL, with types and protection from SQL injection, because values are sent as parameters. The downsides: it can hide slow queries, such as N+1, and complex reports are often clearer in SQL. I still need to know SQL and look at the queries it makes.
+
+---
+
+### 2. Engine, connection and session
+
+| | What it is | How many |
+|---|---|---|
+| **Engine** | Knows the address of the database and keeps open connections | One for the whole app |
+| **Connection** | One open line to the database | A few, kept in a **pool** |
+| **Session** | A workspace for one piece of work: it tracks objects and runs one transaction at a time | One per request |
+
+```python
+engine = create_engine(DATABASE_URL)      # once, when the app starts
+
+with Session(engine) as db:               # one session
+    supply = MedicalSupply(name="Nitrile gloves", sku="HCR-PPE-001", ...)
+    db.add(supply)                        # planned, not saved yet
+    db.commit()                           # sends the INSERT and saves it
+    db.refresh(supply)                    # reads the row again, now with its id
+```
+
+| Call | What it does |
+|---|---|
+| `db.add(x)` | Marks the object to be saved |
+| `db.flush()` | Sends the SQL, but the transaction stays open: others can't see it yet |
+| `db.commit()` | Saves everything for good |
+| `db.rollback()` | Cancels everything since the last commit |
+| `db.refresh(x)` | Loads the current values from the database |
+
+**Forgetting `commit()` gives no error.** In my test, a route added a delivery of 1000 and called only `flush()`. Inside the route, the stock was right. In the next request, the delivery was gone, because closing the session cancels what wasn't committed.
+
+**Why a pool?** Opening a connection is slow. I ran 20 small queries: about 1.4 ms with a pool and 28 ms with a new connection each time. That was on my own laptop. Over a network the difference is much larger. By default, SQLAlchemy keeps 5 connections and can open 10 more.
+
+**Interview Q:** *Why one engine but many sessions?*
+
+The engine holds the connection pool, so all requests should share it. A session holds the unsaved changes and the transaction of one task. If two requests shared a session, one could commit or cancel the other's work.
+
+**Interview Q:** *What's the difference between `flush` and `commit`?*
+
+`flush` sends the SQL inside the open transaction, for example to get a new id. It can still be cancelled. `commit` ends the transaction and makes the changes permanent and visible to others.
+
+---
+
+### 3. `create_all` only creates missing tables
+
+```python
+SQLModel.metadata.create_all(engine)      # when the app starts
+```
+
+It looks at every model that Python has loaded and creates the tables that don't exist yet. Two surprises:
+
+**1. A model that wasn't imported doesn't exist for it.** A class adds itself to `SQLModel.metadata` when its file runs. I printed the known tables: `[]` before the classes, and all three after them. With no import, no table is created, and there's **no error**.
+
+**2. It never changes an existing table.** I added a `notes` column to a model whose table existed and called `create_all` again. The column wasn't added. The first query that uses it then fails.
+
+| | `create_all` | Migrations (Alembic) |
+|---|---|---|
+| New table | Yes | Yes |
+| New or changed column | **No** | Yes |
+| History of changes, and going back | No | Yes |
+| Good for | Learning, tests, a first version | Production |
+
+In this project, a changed model in development means: delete the inventory tables, start the app and seed again. Never do that on a shared database.
+
+**Interview Q:** *You added a column to your model, but the API fails with "column does not exist". Why?*
+
+`create_all` only creates missing tables and doesn't change existing ones. I need a migration, for example with Alembic, that runs `ALTER TABLE ... ADD COLUMN`.
+
+---
+
+## Calculating stock
+
+### 4. Calculate the stock, don't store it
+
+There is no `current_stock` column. The stock is **derived** from the history each time:
+
+```text
+current_stock = total delivered − total consumed
+```
+
+```python
+def get_stock(db: Session, supply_id: int) -> int:
+    delivered = db.exec(
+        select(func.coalesce(func.sum(SupplyDelivery.quantity), 0))
+        .where(SupplyDelivery.supply_id == supply_id)
+    ).one()
+    consumed = db.exec(
+        select(func.coalesce(func.sum(SupplyConsumption.quantity), 0))
+        .where(SupplyConsumption.supply_id == supply_id)
+    ).one()
+    return delivered - consumed
+```
+
+With deliveries of 100 and 50, and consumptions of 30 and 10, it returns 110.
+
+This works like a bank account: the bank keeps every payment, and the balance is their sum. A list where rows are only added is called a **ledger**, or append-only log.
+
+| | Stored number | Calculated from history |
+|---|---|---|
+| Can it be wrong? | Yes: one forgotten update and it stays wrong | No: it always matches the history |
+| Who changed it, when and why? | Unknown | Every row has a user, a time and a type |
+| Reading | Very fast | Slower with millions of rows |
+| Fixing a mistake | Overwrite it, and the old value is lost | Add a correcting row |
+
+**When it gets slow:** an index on `supply_id` helps first. Later, save a total from time to time (a **snapshot**) and add only the newer rows. The history stays the source of truth.
+
+**A quantity must be greater than 0.** A delivery of −5 would quietly remove stock and skip the "enough stock?" check.
+
+**React comparison:** the same rule as derived state. Don't keep `total` in `useState` when it can be calculated from `items`.
+
+**Interview Q:** *Would you store the stock quantity or calculate it?*
+
+I calculate it from deliveries and consumptions, so it can't disagree with the history, and I get an audit trail for free. If reading becomes too slow, I add an index and then a snapshot or a cached total that can be rebuilt from the history.
+
+---
+
+### 5. Two traps with `SUM`: no rows, and joined rows
+
+**Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
+
+| Query | Result in Python |
+|---|---|
+| `func.sum(SupplyDelivery.quantity)` | `None` |
+| `func.coalesce(func.sum(SupplyDelivery.quantity), 0)` | `0` |
+
+`None - None` raises a `TypeError`. **`COALESCE`** returns its first value that isn't `NULL`, like `sum ?? 0` in JavaScript.
+
+**Trap 2: joining two lists multiplies the rows.** It's tempting to get both sums in one query:
+
+```sql
+SELECT SUM(d.quantity), SUM(c.quantity)
+FROM medicalsupply s
+JOIN supplydelivery d    ON d.supply_id = s.id
+JOIN supplyconsumption c ON c.supply_id = s.id
+WHERE s.id = 1;
+```
+
+Each delivery is paired with **each** consumption:
+
+```text
+Deliveries: 100, 50        Consumptions: 30, 10
+
+delivery   consumption
+  100          30
+  100          10
+   50          30
+   50          10
+  ───         ───
+  300          80      wrong: the real sums are 150 and 40
+```
+
+The query says 220 in stock. The right answer is 110. This is called a **fan-out**, and nothing warns you.
+
+**The fix:** sum each table alone, then combine. For one supply, `get_stock` uses two queries. For a list, group first and join the two results:
+
+```python
+delivered = (
+    select(SupplyDelivery.supply_id, func.sum(SupplyDelivery.quantity).label("total"))
+    .group_by(SupplyDelivery.supply_id)
+    .subquery()
+)
+consumed = (
+    select(SupplyConsumption.supply_id, func.sum(SupplyConsumption.quantity).label("total"))
+    .group_by(SupplyConsumption.supply_id)
+    .subquery()
+)
+stock = func.coalesce(delivered.c.total, 0) - func.coalesce(consumed.c.total, 0)
+
+query = (
+    select(MedicalSupply, stock)
+    .outerjoin(delivered, delivered.c.supply_id == MedicalSupply.id)
+    .outerjoin(consumed, consumed.c.supply_id == MedicalSupply.id)
+)
+```
+
+Now each side has at most one row per supply, so nothing is multiplied. It's one query for the whole list. The **outer** join keeps supplies that have no movements: they get 0.
+
+**Interview Q:** *Your totals are too high after adding a second `JOIN`. What happened?*
+
+Both joined tables have several rows per item, so every row of one is paired with every row of the other, and the sum counts them more than once. I group each table in its own subquery first, then join the results.
+
+**Interview Q:** *`INNER JOIN` or `LEFT JOIN` for a stock list?*
+
+`LEFT JOIN`. An inner join drops products without any movement, and a new product should appear with a stock of 0.
+
+---
+
+### 6. The N+1 query problem
+
+The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
+
+```python
+supply: MedicalSupply = Relationship()    # needs the foreign key supply_id
+```
+
+By default, the ORM loads `delivery.supply` only when you use it (**lazy loading**). In a loop, that's one more query per supply:
+
+```python
+deliveries = db.exec(select(SupplyDelivery)).all()     # 1 query
+for delivery in deliveries:
+    print(delivery.supply.name)                        # + 1 query for each new supply
+```
+
+I counted the queries for 22 deliveries of 21 different supplies:
+
+| Way | Queries |
+|---|---|
+| Lazy loading in a loop | **22** |
+| A join: `select(SupplyDelivery, MedicalSupply).join(MedicalSupply)` | 1 |
+| `.options(joinedload(SupplyDelivery.supply))` | 1 |
+| `.options(selectinload(SupplyDelivery.supply))` | 2 |
+
+(21 supplies and not 22, because the session remembers a supply that it already loaded.)
+
+```mermaid
+flowchart LR
+    subgraph bad["N+1: one query per supply"]
+        direction TB
+        A1["Load the orders"] --> A2["Load supply 1"] --> A3["Load supply 2"] --> A4["... one more for each supply"]
+    end
+    subgraph good["Loaded together"]
+        direction TB
+        B1["Load the orders with their supplies<br/>in one query"]
+    end
+    bad ~~~ good
+```
+
+Each query travels over the network. With a hosted database and 20 ms per trip, 22 queries take almost half a second, and one takes 20 ms.
+
+**How to notice it:** `create_engine(url, echo=True)` prints every query. The number of queries must not grow with the number of rows.
+
+**A related error: `DetachedInstanceError`.** If `delivery.supply` is used after the session is closed, there's no connection left to load it. Load it before, with a join.
+
+**Interview Q:** *What is the N+1 problem, and how do you fix it?*
+
+One query loads a list, and then one more query runs for each item. I load the related data together, with a join or eager loading. I find it by logging the SQL and checking that the number of queries stays the same for 10 or 1,000 rows.
+
+**Interview Q:** *`joinedload` or `selectinload`?*
+
+`joinedload` uses one query with a join, good for a single related object, such as an order's supply. `selectinload` runs a second query with `WHERE id IN (...)`, better for lists, because a join would repeat the parent row for each child.
+
+---
+
+## Several users at once
+
+### 7. Two people take the last units: a transaction isn't enough
+
+10 units are left. Two people consume 10 at the same moment:
+
+```text
+Request A   read stock: 10 ── 10 is enough ── save −10
+Request B     read stock: 10 ── 10 is enough ── save −10
+                                                  → stock is −10
+```
+
+Each request ran in its **own transaction**, and both were accepted. A transaction means that its writes are saved together or not at all. With PostgreSQL's default level (**Read Committed**), it doesn't stop another request from reading the same stock.
+
+**The fix: lock the supply row first.**
+
+```python
+supply = db.exec(
+    select(MedicalSupply)
+    .where(MedicalSupply.id == body.supply_id)
+    .with_for_update()                      # SELECT ... FOR UPDATE
+).first()
+available = get_stock(db, supply.id)
+if body.quantity > available:
+    ...                                     # refuse, nothing is saved
+db.add(consumption)
+db.commit()                                 # saves and releases the lock
+```
+
+```mermaid
+sequenceDiagram
+    participant A as Request A
+    participant P as PostgreSQL
+    participant B as Request B
+    A->>P: Lock the supply row
+    P-->>A: Locked
+    B->>P: Lock the supply row
+    Note over B,P: B waits
+    A->>P: Stock is 10, save −10, commit
+    P-->>B: Locked
+    B->>P: Read the stock
+    P-->>B: 0
+    Note over B: Refused, nothing saved
+```
+
+I ran two threads at the same moment, each taking 10 of 10 units:
+
+| Version | Answers | Stock after |
+|---|---|---|
+| Plain transactions | 201 and 201 | **−10** |
+| `with_for_update()` | 201 and 400, `available 0` | 0 |
+| `SERIALIZABLE` level, no lock | 201 and `SerializationFailure` | 0 |
+
+- **Lock first, then read the stock.** Reading before the lock brings the problem back.
+- **Only requests for the same supply wait.** Gloves don't block masks.
+- **Keep it short.** No slow work, such as an email or an API call, while the lock is held.
+- **Every path must use the lock.** It only stops others who also ask for it.
+- **`SERIALIZABLE`** makes transactions behave as if they ran one after another. One of them fails, and the code must try it again.
+
+Locking first is called **pessimistic** locking. **Optimistic** locking doesn't wait: it checks at the end that nothing changed, and tries again if it did.
+
+**Interview Q:** *Two customers buy the last item at the same time. How do you prevent overselling?*
+
+I lock the product row with `SELECT ... FOR UPDATE`, then read the stock, check it and save, all in one transaction. The second request waits, reads the new stock and is refused. A transaction without the lock isn't enough at the default isolation level.
+
+**Interview Q:** *Pessimistic or optimistic locking?*
+
+Pessimistic when conflicts are common and the work is short. Optimistic when conflicts are rare, because nobody waits, but the code must handle a failed attempt.
+
+---
+
+## Connecting to a hosted database
+
+### 8. The connection string, the driver and the pooler
+
+```text
+postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
+└───┬────┘ └──┬───┘   └─────┬─────┘ └──┬───┘ └────────────┬─────────────┘ └┬─┘ └──┬───┘
+ database   driver         user     password             host             port   name
+```
+
+It contains the password, so it's in `.env` as `DATABASE_URL` and never in Git.
+
+**The driver** is the package that really talks to PostgreSQL. SQLAlchemy only writes the SQL.
+
+**Gotcha: name the driver.** Supabase gives an address that starts with `postgresql://`. Since SQLAlchemy 2.1, that means the newer driver, `psycopg`. My plan installs `psycopg2-binary`, so it failed:
+
+```text
+ModuleNotFoundError: No module named 'psycopg'
+```
+
+Two fixes: write `postgresql+psycopg2://`, or install `psycopg[binary]` instead. Older tutorials don't mention this, because `psycopg2` was the default before 2.1.
+
+**A special character in the password** breaks the address, because `@`, `/` and `#` have a meaning there. Encode them (`@` becomes `%40`).
+
+**The pooler.** PostgreSQL uses one process per connection, so it can only handle a limited number. A **pooler** stands between the apps and the database and shares a few real connections among many clients:
+
+| Supabase option | Port | A real connection is yours for |
+|---|---|---|
+| Session mode | 5432 | The whole time you're connected |
+| Transaction mode | 6543 | One transaction, then someone else gets it |
+
+Transaction mode fits many short requests and serverless functions. The price: nothing stays between two transactions, so **prepared statements** (queries the database remembers) don't work there. Supabase's guide also says to use `poolclass=NullPool` with it, so that SQLAlchemy doesn't keep a second pool.
+
+`FOR UPDATE` still works in transaction mode, because the lock lives inside one transaction.
+
+**Interview Q:** *Why use a connection pooler?*
+
+Each PostgreSQL connection costs memory, and opening one is slow. With many app servers or serverless functions, the database runs out of connections. A pooler lets many clients share a few.
+
+**Interview Q:** *What's the difference between session mode and transaction mode?*
+
+In session mode, a client keeps its connection until it disconnects. In transaction mode, it gets one only for each transaction, so far more clients fit, but features that need a lasting session, such as prepared statements, don't work.
+
+---
+
+### 9. Supabase's second door: the Data API
+
+Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"JWT, validation,<br/>stock rules"| F["FastAPI"] --> D[("PostgreSQL")]
+    X["Anyone with the<br/>public API key"] -->|"Data API: only the<br/>database's own rules"| D
+```
+
+| Protection | What it does |
+|---|---|
+| Turn the Data API off | Best here: only FastAPI uses the database |
+| **Row Level Security** (RLS) | Rules inside PostgreSQL that decide which rows a role may see. Enabled without any rule, it shows nothing |
+| Remove the rights (`REVOKE`) | The public roles can't use the table |
+
+In 2026, Supabase started to change its default, so that new tables aren't exposed automatically. Older projects can still have the old setting, so check it in the dashboard.
+
+FastAPI connects as the owner of the tables, and RLS normally doesn't apply to the owner. So turning it on doesn't break the API.
+
+**Interview Q:** *Your API checks every request. Can someone still reach the data without it?*
+
+Yes, if the database has another way in, such as Supabase's Data API, a public port or a leaked connection string. I close the ways I don't use and turn on Row Level Security, so the database protects itself too.
+
+**Interview Q:** *What is Row Level Security?*
+
+Rules in the database that filter rows for each role, for example "a user sees only their own rows". They apply to every query of that role, so a forgotten `WHERE` in the code doesn't leak data.
