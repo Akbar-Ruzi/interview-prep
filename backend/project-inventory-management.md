@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The inventory router exists and is protected, but it has no routes yet. The routes, schemas and service follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router exists and is protected, but it has no routes yet. The routes and the service follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -68,7 +68,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup and the empty, protected router were written. The inventory schemas, routes and service were not.
+On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup the empty, protected router and the schemas were written. The inventory routes and service were not.
 
 **Four things to remember:**
 
@@ -529,32 +529,71 @@ So the project has two kinds of classes:
 | Has `user_uuid` | Yes | Only in the output |
 
 ```python
-class OrderCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class SupplyConsumptionCreate(BaseModel):
+    """Body of POST /inventory/orders/outbound."""
 
     supply_id: int
-    quantity: int = Field(gt=0)
-    clinic_id: int = Field(ge=1, le=12)
+    quantity: Quantity                    # 1 to 2,147,483,647
+    consumption_type: ConsumptionType     # clinical_use or expiry_waste
+    clinic_id: ClinicId                   # 1 to 12
 
 
-class SupplyConsumptionCreate(OrderCreate):
-    consumption_type: Literal["clinical_use", "expiry_waste"]
+class SupplyConsumptionRead(SupplyConsumptionCreate):
+    """A saved consumption."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    user_uuid: str
 ```
 
-I sent wrong values to the route:
+**One supply, three classes on its way:**
+
+```mermaid
+flowchart TD
+    A["MedicalSupplyCreate<br/>What the client sends"] --> B["Endpoint / Business Logic"]
+    B --> C["MedicalSupply<br/>What the database stores"]
+    C --> D[("PostgreSQL")]
+    D --> E["Retrieve saved supply"]
+    E --> F["Calculate current stock"]
+    F --> G["MedicalSupplyRead<br/>What the client receives"]
+```
+
+The names follow a common pattern: `...Create` for input, `...Read` for output, `...Summary` for a short version, and the plain name for the table.
+
+I sent wrong values to a test route with the real schemas:
 
 | Body contains | Answer |
 |---|---|
 | `quantity: 0` or `-5` | 422 |
 | `clinic_id: 13` | 422 |
 | `consumption_type: "lost"` | 422 |
-| `user_uuid: "x"` (pretending to be someone else) | 422, because of `extra="forbid"` |
+| `category: "PPE"` instead of `"ppe"` | 422: upper and lower case matter |
+| Three wrong fields at once | One 422 that lists all three |
+| `user_uuid: "x"` (pretending to be someone else) | Accepted, but the field is **ignored** |
+
+**Ignore extra fields, or refuse them?** Pydantic has three settings:
+
+| `ConfigDict(extra=...)` | Unknown field | Good for |
+|---|---|---|
+| `"ignore"` (default, used here) | Silently removed | Clients that send a bit too much |
+| `"forbid"` | 422, `Extra inputs are not permitted` | Finding typing mistakes in field names |
+| `"allow"` | Kept | Data with free fields; dangerous for a request body |
+
+Ignoring is safe here, because the server always takes `user_uuid` from the token. The price: a client that sends `current_stock: 100000` gets a success answer and may believe that it worked.
+
+**What a schema can't check.** It sees only the request, not the database. Whether supply 999 exists, or whether there's enough stock, must be checked in the service.
 
 **Don't return the table object where the schema needs more.** `current_stock` isn't in the table. Returning a `MedicalSupply` with `response_model=MedicalSupplyRead` gave a **500**. Build the answer yourself:
 
 ```python
 return MedicalSupplyRead(**supply.model_dump(), current_stock=get_stock(db, supply.id))
 ```
+
+**Interview Q:** *A client sends `user_uuid` in the body, although the API sets it. What should happen?*
+
+It must never be used. Either Pydantic drops it, which is the default, or I refuse it with `extra="forbid"`. Refusing is stricter and helps to find mistakes. In both cases, the server takes the value from the token.
 
 **Interview Q:** *SQLModel combines Pydantic and SQLAlchemy. Why still write separate schemas?*
 
@@ -630,7 +669,7 @@ This path is the only link between the two databases.
 | `main.py` | Where does the app start? |
 | `database.py` | How do we connect? |
 | `inventory_models.py` | How is the data stored? |
-| `inventory_schemas.py` (planned) | What does the API accept and return? |
+| `inventory_schemas.py` | What does the API accept and return? |
 | `inventory_service.py` (planned) | Which business rules apply? |
 | `routers/inventory.py` (no routes yet) | Which URLs can the client use? |
 
@@ -707,7 +746,7 @@ All checks run before the first write, and everything is in one transaction that
 
 **Interview Q:** *Where does the user id of an order come from?*
 
-From the verified token, through `get_current_user`. If the client could send it, anyone could record a movement in another person's name. The input schema doesn't have the field and refuses extra ones.
+From the verified token, through `get_current_user`. If the client could send it, anyone could record a movement in another person's name. The input schema doesn't have the field, so a value sent by the client is ignored.
 
 ---
 
@@ -717,20 +756,34 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ```python
 class OrderRead(BaseModel):
-    order_type: Literal["inbound", "outbound"]
+    order_type: OrderType                  # inbound or outbound
     id: int
+    supply_id: int
     supply: SupplySummary                  # id, name, sku, category, unit, country
     quantity: int
     clinic_id: int
-    vendor_name: str | None = None         # only for inbound
-    consumption_type: str | None = None    # only for outbound
+    vendor_name: str | None = None         # deliveries only
+    consumption_type: ConsumptionType | None = None    # consumptions only
     created_at: datetime
     user_uuid: str
 ```
 
+```mermaid
+flowchart TD
+    A[("SupplyDelivery Table")] --> D["Combine inventory transactions"]
+    B[("SupplyConsumption Table")] --> D
+    C[("MedicalSupply Table")] --> E["SupplySummary"]
+    D --> F["OrderRead"]
+    E --> F
+    F --> G["List of Orders"]
+    G --> H["Frontend Transaction History"]
+```
+
+- **`supply: SupplySummary` is a nested model:** one schema inside another. The client reads `order.supply.name` and needs no second request. But the schema doesn't load anything. The query must still join the supply.
+- **Why `SupplySummary` and not `MedicalSupplyRead`?** The second one has `current_stock`, which is the stock **now**. Next to an order from last week, it would look like the stock at that time. It would also need extra calculations.
 - **`order_type` is necessary.** Each table counts its own ids, so there can be a delivery 1 **and** a consumption 1. Only the type and the id together are unique. In React, the key must be `` `${order.order_type}-${order.id}` ``.
 - **Two queries, always.** One joins deliveries with their supplies, the other consumptions with theirs. Python puts the two lists together and sorts them by `created_at`.
-- **The stricter way** is two schemas, one per type, with `order_type` as the **discriminator**. The client then knows that an inbound order always has a `vendor_name`. In TypeScript, this is a discriminated union.
+- **The stricter way** is two schemas, one per type, with `order_type` as the **discriminator**. The client then knows that an inbound order always has a `vendor_name`. In TypeScript, this is a discriminated union. The current schema accepts nonsense, such as an inbound order with a `consumption_type` and no vendor (I tried it), so the service must build each order correctly.
 
 **Why two tables and not one `movements` table with a type?**
 
@@ -745,6 +798,10 @@ Here the briefing asks for two tables. For a new design, one table is also a goo
 **Interview Q:** *You combine two tables in one list. How would you add pages?*
 
 Not in Python, because it would load everything first. I'd use `UNION ALL` in SQL with `ORDER BY created_at` and a limit, or store all movements in one table.
+
+**Interview Q:** *Would you put the current stock into each order of a history?*
+
+No. An order is a fact from the past, and the current stock belongs to today. Together they mislead the reader. The history shows the quantity of each movement, and the product shows the stock.
 
 **Interview Q:** *Two records in your list have the same id. Is that a bug?*
 

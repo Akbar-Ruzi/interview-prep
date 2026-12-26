@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, decorators and custom exceptions; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, and the last two are about `main.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, and the last three are about `inventory_schemas.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -14,6 +14,9 @@
 5. `default` or `default_factory`: pass the function, don't call it
 6. Importing a file only for its side effect, and `# noqa: F401`
 7. `@asynccontextmanager`: a context manager from one function
+8. `Quantity = Annotated[int, Field(...)]`: a rule with a name
+9. `from_attributes=True`: from a database object to a schema
+10. A discriminated union in Pydantic
 
 ---
 
@@ -382,3 +385,155 @@ With `@contextmanager` and a generator function. The code before `yield` is the 
 **Interview Q:** *Does `async def` make a slow function fast or non-blocking?*
 
 No. It only allows `await`. A normal blocking call inside it still blocks the event loop, and all other requests wait. I need an async library, or a plain `def` route, which FastAPI runs in a thread.
+
+---
+
+### 8. `Quantity = Annotated[int, Field(...)]`: a rule with a name
+
+```python
+# The upper limit is the largest number a PostgreSQL integer column can hold.
+Quantity = Annotated[int, Field(gt=0, le=2_147_483_647)]
+# HealthCore has 12 clinics.
+ClinicId = Annotated[int, Field(ge=1, le=12)]
+
+
+class SupplyDeliveryCreate(BaseModel):
+    supply_id: int
+    quantity: Quantity
+    vendor_name: str = Field(min_length=1)
+    clinic_id: ClinicId
+```
+
+A type can be saved in a variable. This is a **type alias**. With `Annotated`, the rule travels with the type, so deliveries and consumptions share it. If a 13th clinic opens, one line changes. The name also explains the number: `ClinicId` says more than `int`.
+
+**Why the upper limit?** A PostgreSQL `INTEGER` has 32 bits, so its largest value is 2,147,483,647. Python's `int` has no limit. I tried one more:
+
+| Where it's caught | Result |
+|---|---|
+| In the schema, with `le=` | 422 with a clear message |
+| Only in the database | `DataError: integer out of range`, which becomes a 500 |
+
+`supply_id: int` has no such limit. An id of 3,000,000,000 passes the schema. Searching for it finds nothing, so checking that the supply exists gives a clean 404. Without that check, the insert fails with the `DataError`.
+
+**`2_147_483_647`:** the underscores are only for reading, like in JavaScript.
+
+**What `int` also accepts:** `"10"` becomes 10, `2.0` becomes 2, and even `true` becomes 1. `1.5` is refused. For exact types, there's `Field(strict=True)`.
+
+**The rule works only where Pydantic runs.** In a normal function `def f(q: Quantity)`, I could pass −5 without an error.
+
+**Zod comparison:** `const Quantity = z.number().int().gt(0).max(2_147_483_647)`, reused in several objects. But `z.number()` refuses `"10"`.
+
+**Interview Q:** *Several schemas need the same validation rule. How do you avoid repeating it?*
+
+I give the rule a name with `Annotated`, such as `Quantity = Annotated[int, Field(gt=0)]`, and use it as the type of each field. The rule is in one place, and the name shows its meaning.
+
+**Interview Q:** *Why validate a maximum number?*
+
+Because the database column has one. Without the check, a too large number causes a database error and a 500. With it, the client gets a 422 that says what's wrong.
+
+---
+
+### 9. `from_attributes=True`: from a database object to a schema
+
+```python
+class SupplySummary(MedicalSupplyCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+
+
+supply = session.get(MedicalSupply, 1)              # a database object
+summary = SupplySummary.model_validate(supply)      # a schema object
+```
+
+`model_validate` normally expects a **dictionary** and reads `data["name"]`. A database object has no keys, only **attributes**: `supply.name`. `from_attributes=True` allows Pydantic to read those.
+
+```mermaid
+flowchart TD
+    A[("Supabase PostgreSQL")] --> B["SQLModel Object<br/>MedicalSupply"]
+    B --> C["SupplySummary.model_validate()"]
+    C --> D["Read object attributes"]
+    D --> E["Validate field values"]
+    E --> F["SupplySummary instance"]
+    F --> G["JSON Response"]
+```
+
+**What `model_validate(supply)` does, step by step:**
+
+1. It looks at the fields of `SupplySummary`, not at those of the object.
+2. For each one, it reads the attribute with the same name, such as `supply.sku`.
+3. It checks and converts the value: the text `"ppe"` becomes `SupplyCategory.PPE`.
+4. It makes a **new** object. Attributes that aren't in the schema are left out.
+
+Without the setting, the same call failed: `Input should be a valid dictionary or instance of ...`.
+
+**The child keeps the parent's settings.** `SupplySummary` only writes `from_attributes`, but I printed its config, and `str_strip_whitespace=True` from `MedicalSupplyCreate` was still there. Pydantic **merges** the two.
+
+**It doesn't calculate anything.** `MedicalSupplyRead.model_validate(supply)` failed with `current_stock: Field required`, because the table has no such column. So add it:
+
+```python
+MedicalSupplyRead(**summary.model_dump(), current_stock=75)
+```
+
+**Two traps:**
+
+- **Old, wrong data gives a 500.** The output schema checks too. I put a row with the country `"USA"` directly into the table, and reading it through the API gave a 500, because only `"US"` and `"UK"` are allowed. So a seed script must use the same schemas.
+- **Convert while the session is open.** After a commit and a closed session, reading the attributes failed with a `DetachedInstanceError`.
+
+**When do I need to call it?** With `response_model`, FastAPI does this step itself after the route. I call it myself when I need the schema inside my code, such as for the `supply` in an order.
+
+**Interview Q:** *What does `from_attributes=True` do?*
+
+It lets Pydantic build a schema from an object's attributes, not only from a dictionary. That's how a database object becomes a response schema. In Pydantic 1, it was called `orm_mode`.
+
+**Interview Q:** *A GET route suddenly returns 500, but the data is in the database. What could it be?*
+
+The response schema may refuse a stored value, for example an old category that's no longer in the enum. The server log shows a `ResponseValidationError` with the field. I fix the data or widen the output schema.
+
+---
+
+### 10. A discriminated union in Pydantic
+
+An inbound order has a vendor, and an outbound order has a consumption type. One schema with two optional fields can't enforce that. Two schemas can. General example:
+
+```python
+class InboundOrder(BaseModel):
+    order_type: Literal[OrderType.INBOUND]
+    vendor_name: str
+
+
+class OutboundOrder(BaseModel):
+    order_type: Literal[OrderType.OUTBOUND]
+    consumption_type: ConsumptionType
+
+
+Order = Annotated[InboundOrder | OutboundOrder, Field(discriminator="order_type")]
+```
+
+Pydantic reads `order_type` first and then checks only the matching schema:
+
+| Data | Result |
+|---|---|
+| `inbound` with a vendor | `InboundOrder` |
+| `inbound` without a vendor | One error: `vendor_name` is missing |
+| `lost` | `does not match any of the expected tags: 'inbound', 'outbound'` |
+
+**Without the `discriminator`,** it tried both schemas and reported the problems of both: three errors for one missing field.
+
+**The field must be a `Literal`.** With the whole enum as its type, the class definition failed: `needs field 'order_type' to be of type Literal`.
+
+**The same in TypeScript:**
+
+```ts
+type Order =
+  | { order_type: "inbound"; vendor_name: string }
+  | { order_type: "outbound"; consumption_type: ConsumptionType };
+```
+
+After `if (order.order_type === "inbound")`, TypeScript knows that `vendor_name` exists. In Zod, it's `z.discriminatedUnion("order_type", [...])`.
+
+**Is it needed in this project?** The simple schema is fine while only the server builds the orders. For a request body from a client, the stricter version is better.
+
+**Interview Q:** *What is a discriminated union, and why use it?*
+
+A choice between several types, where one field with a fixed value says which one it is. Impossible combinations are refused, the error messages are clear, and the code knows which fields exist after checking that one field.
