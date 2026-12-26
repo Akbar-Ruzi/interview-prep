@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, TinyDB 4.9.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Supplier Directory API* notes, which cover `APIRouter`, `response_model`, `HTTPException` and the data access layer; the *StackMeet* notes, which cover 409 Conflict and why a unique index beats "check, then insert"; this project's Python notes, which cover the `UserCreate`, `User` and `UserRead` models, custom exceptions and `Annotated`; and the *Talent Pipeline Tracker* notes, which cover `URLSearchParams`.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Supplier Directory API* notes, which cover `APIRouter`, `response_model`, `HTTPException` and the data access layer; the *StackMeet* notes, which cover 409 Conflict and why a unique index beats "check, then insert"; this project's Python notes, which cover the `UserCreate`, `User` and `UserRead` models, custom exceptions, `Annotated` and the pytest settings; and the *Talent Pipeline Tracker* notes, which cover `URLSearchParams`.
 > Snippets come from `user_service.py`, `dependencies.py`, `database.py`, `routers/users.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
 
 ## Contents
@@ -17,6 +17,8 @@
 8. `Depends(get_current_user)`: pass the function, don't call it
 9. A dependency with its own dependency
 10. `get_user_by_id` and `find_user_by_id`: one lookup, two layers
+11. Testing protected routes: an empty database for each test, and bad tokens
+12. A test that finds the route you forgot to protect
 
 ---
 
@@ -602,3 +604,117 @@ flowchart TD
 **Interview Q:** *Two functions look up a user by id. Isn't that duplicate code?*
 
 No, they have different jobs. The database function runs the query and returns raw data. The service function turns that data into a checked `User`. If I replace TinyDB with PostgreSQL, only the database function changes.
+
+---
+
+### 11. Testing protected routes: an empty database for each test, and bad tokens
+
+A test must never touch the real data file, and must not depend on what another test saved. A pytest **fixture** prepares what a test needs. Here it gives each test its own empty database in memory:
+
+```python
+# General example (my project has no tests for these routes yet)
+@pytest.fixture
+def client(monkeypatch):
+    test_db = TinyDB(storage=MemoryStorage)                          # no file at all
+    monkeypatch.setattr(database, "users", test_db.table("users"))   # undone after the test
+    return TestClient(app)
+
+
+@pytest.fixture
+def user(client):
+    body = {"email": "a@example.com", "password": "pw-123456"}
+    return client.post("/users", json=body).json()
+```
+
+- A test gets a fixture by using its name as a parameter: `def test_x(client, user)`.
+- `TestClient` sends requests to the app inside the same process. No server is started.
+- This swap works because `database.py` is the only module that uses the table.
+- `database.py` still opens its normal file when it's imported. Set `TINYDB_PATH` to a temporary path in `conftest.py`, before the app is imported.
+
+**For security, the refused requests matter most.** The test makes its own tokens, so it can make bad ones:
+
+```python
+# General example
+def make_token(user_id, secret=SECRET, minutes=30):
+    exp = datetime.now(UTC) + timedelta(minutes=minutes)
+    return jwt.encode({"sub": user_id, "exp": exp}, secret, algorithm="HS256")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"minutes": -1}, {"secret": "another-secret"}],
+    ids=["expired", "wrong signature"],
+)
+def test_bad_token(client, user, changes):
+    token = make_token(user["id"], **changes)
+    response = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+```
+
+`parametrize` runs the same test once for each value. An expired token needs no waiting: `minutes=-1` puts its end in the past.
+
+| Group | What to test | Expected |
+|---|---|---|
+| Works | Register, login, valid token | 201, 200, 200 |
+| Not logged in | No token, broken, expired, wrong signature, inactive user | 401 |
+| Not allowed | Another user's record, own role change | 403, or the role stays the same |
+| Bad input | Same email again, invalid data | 409, 422 |
+| No leaks | `hashed_password` isn't in any response | |
+| Nothing broke | Old routes still work with a valid token (**regression tests**) | Same as before |
+
+**Gotcha: `dependency_overrides` can hide a bug.** Replacing `get_current_user` with a fake user is handy for testing other code. But then `GET /auth/me` answered 200 **without any token**. Use real tokens in the tests that check the protection.
+
+**Jest comparison:** a fixture is like `beforeEach` plus its cleanup, `parametrize` is `test.each`, and `TestClient` is like `supertest`.
+
+**Interview Q:** *How do you test an authenticated API?*
+
+Each test gets its own empty database. I register a user, make tokens in the test and send real requests. I test a valid token, and then every way it can fail: missing, expired, wrong signature, deactivated user, someone else's record.
+
+**Interview Q:** *How do you test an expired token without waiting 30 minutes?*
+
+I sign a token in the test with the test secret and an `exp` in the past.
+
+---
+
+### 12. A test that finds the route you forgot to protect
+
+Tests for single routes miss the route that nobody thought about. This test asks the app for **all** its routes and allows only a short public list:
+
+```python
+# General example
+PUBLIC = {("POST", "/users"), ("POST", "/auth/login")}
+
+
+def test_every_other_route_needs_a_token(client):
+    open_routes = []
+    for path, methods in app.openapi()["paths"].items():
+        for method in methods:
+            if (method.upper(), path) in PUBLIC:
+                continue
+            url = path.replace("{supplier_id}", "1")
+            if client.request(method, url).status_code != 401:
+                open_routes.append(f"{method.upper()} {path}")
+    assert open_routes == []
+```
+
+I ran it on my project. It failed, and the list showed exactly the work that is left:
+
+```text
+POST /knowledge/query
+POST /suppliers
+GET /suppliers
+GET /suppliers/{supplier_id}
+DELETE /suppliers/{supplier_id}
+PATCH /suppliers/{supplier_id}/rate
+PATCH /suppliers/{supplier_id}/status
+```
+
+With `dependencies=[Depends(get_current_user)]` on the supplier router, all six supplier routes answered 401.
+
+This is **secure by default**: a new route must be protected, or someone must add it to the public list on purpose, where a reviewer sees it.
+
+**Gotcha: adding protection breaks old callers.** A frontend that calls `/suppliers` without a token starts getting 401. Change the frontend and the API together, and test the old routes again with a token.
+
+**Interview Q:** *How do you make sure that nobody adds an unprotected route?*
+
+A test goes through every route in the OpenAPI schema and calls it without a token. Anything outside a short public list must answer 401, or the build fails.

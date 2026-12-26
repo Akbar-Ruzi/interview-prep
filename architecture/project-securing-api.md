@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026): registration, login and tokens for an outpatient company with 12 clinics and 200 employees in the US and the UK.
 > **Stack:** Python 3.15, FastAPI, TinyDB, bcrypt, JWT.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: this project's backend notes, which cover the service layer, dependency injection and the duplicate-email race condition; its authentication notes, which cover bcrypt, JWTs, HS256 vs RS256 and login timing; the *Supplier Directory API* notes, which cover `APIRouter`, the data access layer and when to leave TinyDB; the *Storing Data in Light Databases* course notes, which cover uvicorn; and the *StackMeet* notes, which cover JWT vs database sessions.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: this project's backend notes, which cover the service layer, dependency injection and the duplicate-email race condition; its database notes, which cover UUIDs, foreign keys and orphaned records; its authentication notes, which cover bcrypt, JWTs, HS256 vs RS256 and login timing; the *Supplier Directory API* notes, which cover `APIRouter`, the data access layer and when to leave TinyDB; the *Storing Data in Light Databases* course notes, which cover uvicorn; and the *StackMeet* notes, which cover JWT vs database sessions.
 > Snippets come from `services/api/`. Snippets marked **General example** aren't in the project. Times were measured on my laptop with temporary data.
 
 ## Contents
@@ -26,6 +26,7 @@
 12. Scaling out: keep the servers stateless
 13. Ending access early: database lookup or refresh tokens
 14. When a part fails, and who did what
+15. One API, two databases
 
 ---
 
@@ -654,3 +655,55 @@ A replica is a live copy, used when the main database stops. A backup is an old 
 **Interview Q:** *What would you improve first in your own login system?*
 
 I'd move the users to PostgreSQL with a unique email, because that fixes lost data, slow lookups and duplicates together. Then I'd limit login attempts and add an audit log. I wouldn't add more servers yet: 200 employees need about a tenth of one CPU core.
+
+---
+
+### 15. One API, two databases
+
+The next project adds an inventory. Its data goes to Supabase (hosted PostgreSQL), and the users stay in TinyDB. Using a different storage for each kind of data is called **polyglot persistence**.
+
+```mermaid
+flowchart TD
+    F["<b>HealthCore Frontend</b><br/>React application"]
+    subgraph API["FastAPI Backend"]
+        direction TB
+        A["/auth"]
+        U["/users"]
+        P["/profiles"]
+        S["<b>Security & Service Layer</b><br/>JWT · bcrypt · get_current_user()"]
+        P --- S
+        U --- S
+        A --- S
+    end
+    T["<b>TinyDB</b><br/>Users + Profiles<br/>JSON storage"]
+    B["<b>Supabase</b><br/>Inventory data<br/>Future milestone"]
+    F -->|HTTP + JWT| API
+    API --- T
+    API --- B
+    style B stroke-dasharray: 5 5
+```
+
+The diagram is the plan. Today, `/auth` and `/users` exist, `/profiles` and Supabase don't. The existing `/suppliers` and `/knowledge` routes aren't in it.
+
+**The link between the two** is the user's UUID. An inventory row in PostgreSQL stores it as `user_uuid`. The id comes from `get_current_user`, never from the request body, so nobody can act in another user's name.
+
+**What you lose with two databases:**
+
+| Inside one PostgreSQL database | Across TinyDB and PostgreSQL |
+|---|---|
+| A foreign key checks that the user exists | Nothing checks it: `user_uuid` is just a value |
+| A `JOIN` gets the row and the user's email | Two lookups, combined in Python |
+| One transaction covers both writes | Each database saves on its own |
+| One backup, from one moment | Two backups that may not match |
+
+**So the application must do that work:** `get_current_user` proves that the user exists before anything is saved. A user with inventory records should be **deactivated**, not deleted, so that old records don't point to nobody.
+
+**When is it worth it?** When the data has really different needs, such as orders in PostgreSQL and a search index or a cache next to it. Here, it's a rule of the assignment. In a real product, I'd move the users to PostgreSQL too, and all four problems would be gone.
+
+**Interview Q:** *Your users are in one database and your orders in another. What problems do you expect?*
+
+No foreign keys, joins or transactions across them. The application checks that the user exists, combines the data itself, and must handle one write working while the other fails. I share a stable UUID between them and deactivate users instead of deleting them.
+
+**Interview Q:** *When would you use more than one database?*
+
+When one can't do both jobs well, for example PostgreSQL for orders and Redis for a cache. Each extra database adds backups, monitoring and consistency problems, so I start with one.

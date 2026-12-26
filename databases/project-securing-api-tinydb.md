@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** TinyDB 4.9, Python 3.15.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `Query()`, `search`, `get` and combining conditions with `&` and `|`; and the *Supplier Directory API* notes, which cover TinyDB's structure in SQL terms and `doc_id`.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Storing Data in Light Databases* course notes, which cover `Query()`, `search`, `get` and combining conditions with `&` and `|`; and the *Supplier Directory API* notes, which cover TinyDB's structure in SQL terms and `doc_id`; and the *StackMeet* MongoDB notes, which cover atomic updates vs transactions.
 > Snippets come from the project's `services/api/database.py` and `services/api/user_service.py`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
 
 ## Contents
@@ -10,6 +10,8 @@
 1. A `Query` is not tied to a table
 2. How `UserRecord.email == email` builds a condition instead of `True` or `False`
 3. Your own UUID vs TinyDB's `doc_id`
+4. A one-to-one relationship: `User` and `Profile`
+5. Two writes without a transaction: orphaned records
 
 ---
 
@@ -167,3 +169,119 @@ Integers are small, fast and easy to read, and good inside one database. Use UUI
 **Interview Q:** *Do UUIDs in URLs protect a user's data?*
 
 No. They're hard to guess, but they leak through logs, links and screenshots. The server must still check that the caller may see that record.
+
+---
+
+### 4. A one-to-one relationship: `User` and `Profile`
+
+**What it is.** In a **one-to-one** (1:1) relationship, one record in a table belongs to exactly one record in another. In the project's plan, each user has one profile. The profile points to the user with `user_id`:
+
+```text
+User.id ─────── Profile.user_id
+          1:1
+```
+
+| `User`: login data | `Profile`: personal data |
+|---|---|
+| `id`, a UUID | `id`, a UUID |
+| `email` | `user_id`, the id of its user |
+| `hashed_password` | `name`, optional |
+| `is_active` | `phone`, optional |
+| `role` | `address`, optional |
+| `created_at` | |
+
+(My project has the `users` table. The `profiles` table is planned.)
+
+**Why two tables, if it's always one to one?**
+
+- **Different readers.** The login needs the hash and never the address. A contact page needs the name and never the hash. Kept apart, one can't leak with the other by accident.
+- **Different rules.** A user edits their own phone number freely. `role` and `is_active` are only for admins.
+- **Different reasons to change.** New contact fields don't touch the login code.
+
+**The cost:** showing both needs two lookups, and creating or deleting needs two writes (concept 5). For a small app, one table with good response models is also a fair choice.
+
+**Who keeps it one-to-one?** In SQL, the database does:
+
+```sql
+-- General example
+CREATE TABLE profiles (
+    id      TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    name    TEXT
+);
+```
+
+| Part | What it does | I tried (in SQLite) |
+|---|---|---|
+| `REFERENCES users(id)` | The user must exist | `FOREIGN KEY constraint failed` |
+| `UNIQUE` | One profile per user; without it, it's one-to-many | `UNIQUE constraint failed: profiles.user_id` |
+| `ON DELETE CASCADE` | Deleting the user deletes the profile | 0 profiles left |
+
+TinyDB has none of these. It saved two profiles for the same user, and that user didn't even exist. So the service must check before it saves.
+
+**One thing SQL doesn't check here:** a user with no profile at all. These rules give "at most one". "Exactly one" depends on creating both together.
+
+**Interview Q:** *How do you model a one-to-one relationship in SQL?*
+
+A foreign key with a `UNIQUE` constraint: `user_id UNIQUE REFERENCES users(id)`. Another way is to use the user's id as the primary key of the profile table.
+
+**Interview Q:** *Why not keep the profile fields in the users table?*
+
+It works, and it's simpler. I split them when the data has different readers and rules: credentials are needed only at login, and contact data is personal data that users edit themselves.
+
+---
+
+### 5. Two writes without a transaction: orphaned records
+
+**What it is.** Registration must save a user **and** a profile. If the second write fails, the first one stays. An **orphaned record** points to something that doesn't exist, such as a profile whose user is gone. A user without a profile is the same kind of problem: half of the data is missing.
+
+A **transaction** solves this in SQL: both writes are saved, or neither. TinyDB has no transactions, so the code must undo the first write itself. This is a **compensating action**:
+
+```python
+# General example
+def create_user_with_profile(user: dict, profile: dict) -> None:
+    database.insert_user(user)
+    try:
+        database.insert_profile(profile)
+    except Exception:
+        database.delete_user(user["id"])     # undo the first write
+        raise                                # and still report the error
+```
+
+```mermaid
+flowchart TD
+    A["Save user"] --> B["Save profile"]
+    B --> C{"Did it work?"}
+    C -->|Yes| D["Both saved"]
+    C -->|No| E["Delete the user again"] --> F["Raise the error: nothing saved"]
+```
+
+I made the profile write fail with `disk full`:
+
+| Version | Users | Profiles |
+|---|---|---|
+| Without the undo | **1** | 0 |
+| With the undo | 0 | 0 |
+
+Without the undo, the person sees an error and tries again, but now gets a 409: the email is already taken.
+
+**Not as safe as a transaction.** If the server stops between the two writes, the undo never runs. Other requests can also see the user before the profile exists.
+
+**Choose the order so that a crash does little harm:**
+
+| Operation | First | Second | If it stops in between |
+|---|---|---|---|
+| Delete | Profile | User | The account still exists, and the delete can be repeated |
+| Delete, wrong order | User | Profile | Personal data stays behind, and nobody owns it |
+
+The second row matters for privacy: someone who asks to be deleted still has a name and address in the file.
+
+**Another way: one write.** In a document database, the profile can be stored inside the user document: `{"id": ..., "email": ..., "profile": {...}}`. Then there's no second write that can fail, but login data and personal data are together again.
+
+**Interview Q:** *You create two records, and the second one fails. What do you do?*
+
+With SQL, I put both in one transaction, so the first is rolled back. Without transactions, I undo the first write in the error handler. I also choose the order so that a crash in between leaves something harmless that can be repeated or cleaned up.
+
+**Interview Q:** *What is an orphaned record, and how do you prevent it?*
+
+A record that points to a parent that doesn't exist. In SQL, a foreign key prevents it, and `ON DELETE CASCADE` or `RESTRICT` decides what happens when the parent is deleted. Without foreign keys, the service deletes the children first.

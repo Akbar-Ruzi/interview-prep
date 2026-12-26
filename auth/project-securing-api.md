@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, passlib (installed through `libpass`) with bcrypt, python-jose 3.5 for JWTs, TinyDB.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions, and that login timing can reveal an email; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`. This project's backend notes explain `Depends` and the login form.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *StackMeet* authentication notes, which cover hashing vs encryption, why bcrypt is slow on purpose, why a wrong email and a wrong password get the same answer, and JWT sessions vs database sessions, that login timing can reveal an email, 401 vs 403, and mass assignment; the *Supplier Directory API* notes, which cover `os.getenv`, the leading underscore and why timestamps use UTC; and this project's Python notes, which cover the 72-byte password limit and `timedelta`. This project's backend notes explain `Depends` and the login form.
 > Snippets come from `security.py`, `user_service.py`, `dependencies.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it.
 
 ## Contents
@@ -29,6 +29,12 @@
 13. The 401 and its `WWW-Authenticate` header
 14. `get_current_user`: a valid token isn't enough
 15. `GET /auth/me`: the whole request, and how it differs from login
+
+**The project as a whole, and who may do what**
+
+16. The whole workflow in six steps
+17. Access levels: public, logged in, owner or admin
+18. Changing a role needs its own rule
 
 ---
 
@@ -824,3 +830,147 @@ The client could send someone else's id. The id in the token is signed, so the c
 **Interview Q:** *What's the difference between the login route and a protected route?*
 
 Login checks a password and creates a token. A protected route checks the token and loads the user. The password is sent only once, and the token goes with every request after that.
+
+---
+
+## The project as a whole, and who may do what
+
+### 16. The whole workflow in six steps
+
+The goal of the project: before it, anyone who knew an address of the API could call it. After it, a request must show who sends it.
+
+```mermaid
+flowchart TD
+    A["<b>1. Register</b><br/>POST /users"]
+    B["<b>2. Store user and profile</b><br/>Hash password → TinyDB"]
+    C["<b>3. Login</b><br/>POST /auth/login"]
+    D["<b>4. Verify credentials</b><br/>Compare password with bcrypt hash"]
+    E["<b>5. Generate JWT</b><br/>Return access_token"]
+    F["<b>6. Access protected endpoint</b><br/>Authorization: Bearer #lt;token#gt;"]
+    G["Valid token → 200"]
+    H["Invalid token → 401"]
+    A --> B --> C --> D --> E --> F
+    F --> G
+    F --> H
+```
+
+- **The diagram is the plan.** My project stores the user in step 2, but the profile isn't built yet.
+- **"Valid token → 200" is the simple case.** A valid token only proves who you are. The answer can still be a 403 (not allowed) or a 404 (not found). Concept 17 adds that step.
+
+**Interview Q:** *Tell me about a project where you added authentication.*
+
+"I secured a FastAPI backend for a healthcare company. Users register, and the password is stored only as a bcrypt hash. Login checks it and returns a signed JWT that expires after 30 minutes. A shared dependency, `get_current_user`, verifies the token and loads the user, so a route is protected by one line. A deactivated user is blocked at once, because the user is loaded on every request."
+
+---
+
+### 17. Access levels: public, logged in, owner or admin
+
+"Protected" can mean two things: **any** logged-in user, or only the **right** user. Decide this for each route before writing code.
+
+| Route | Plan says | Safe rule |
+|---|---|---|
+| `POST /users`, `POST /auth/login` | Public | Public: nobody has a token yet |
+| `GET /auth/me`, `GET /profiles/me`, `PUT /profiles/me` | Logged in | Logged in: the id comes from the token |
+| `PUT /users/{id}` | Owner or admin | Owner or admin |
+| `GET /users/{id}`, `DELETE /users/{id}` | Protected | **Owner or admin** |
+| `GET /users` | Protected | **Admin only** |
+
+**Why "protected" isn't enough for the last two rows.** I built `DELETE /users/{id}` with only `get_current_user`. User B sent a request with A's id: **204, and A's account was gone**. The token was valid, but nobody asked whose account it was. The plan itself warns about this: the official requirements don't say who may list or delete users, so the developer must decide.
+
+**Code.** The rule is one dependency, built on `get_current_user`:
+
+```python
+# General example
+def require_owner_or_admin(
+    user_id: str,                                          # from the URL: /users/{user_id}
+    current: Annotated[User, Depends(get_current_user)],   # from the token
+) -> User:
+    if current.id != user_id and current.role != Role.ADMIN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    return current
+
+
+@router.get("/{user_id}", response_model=UserRead, dependencies=[Depends(require_owner_or_admin)])
+def read_user(user_id: str) -> User: ...
+```
+
+A dependency can read the path parameter of its route: it only needs the **same name**, `user_id`.
+
+```mermaid
+flowchart TD
+    A["Request with a user id in the URL"] --> B{"Valid token and active user?"}
+    B -->|No| X["401 Unauthorized"]
+    B -->|Yes| C{"Owner or admin?"}
+    C -->|No| Y["403 Forbidden"]
+    C -->|Yes| D{"Does the record exist?"}
+    D -->|No| Z["404 Not Found"]
+    D -->|Yes| E["200 OK"]
+```
+
+I sent `GET /users/{id}` as four different callers:
+
+| Caller | Id of an existing user | Id that doesn't exist |
+|---|---|---|
+| No token | 401 | 401 |
+| The owner | 200 | 403 |
+| Another user | 403 | 403 |
+| Admin | 200 | 404 |
+
+**The order matters.** The permission check runs before the search. So another user gets a 403 in both columns, and can't find out which ids exist. If the route searched first, a 404 or a 403 would tell them.
+
+**When the owner is stored in the record,** as in `order.user_id`, you must load the record first. Then answer **404** both for "doesn't exist" and "not yours", so the difference isn't visible. GitHub does this for private repositories.
+
+**Interview Q:** *All your routes need a valid token. Is the API secure?*
+
+Not yet. A token shows who the caller is, not what they may touch. Any logged-in user could read or delete someone else's record by changing the id in the URL. Each route that takes an id needs an ownership or role check. OWASP calls this **broken object level authorization**, and it's first on their list of API risks.
+
+**Interview Q:** *Someone asks for a record that isn't theirs. 403 or 404?*
+
+403 is the clear answer when it's no secret that the record exists. If its existence is private, 404 is better, because a 403 confirms that it's there. The same choice must be used everywhere.
+
+---
+
+### 18. Changing a role needs its own rule
+
+"Owner or admin may update a user" has a hidden problem: **the owner may update the owner's role too**.
+
+```python
+# General example: the mistake
+class UserUpdate(BaseModel):
+    email: str | None = None
+    role: Role | None = None       # an owner can send this
+```
+
+A normal user sent `PUT /users/{own id}` with `{"role": "admin"}`. I tried it with three versions of the model:
+
+| `UserUpdate` | Answer | Role after |
+|---|---|---|
+| Has a `role` field | 200 | **`admin`**: the user could then read every account |
+| No `role` field | 200 | `user`: the extra field is ignored |
+| No `role` field, and `extra="forbid"` | 422, `Extra inputs are not permitted` | `user` |
+
+The ownership check passed each time, because the user really was the owner. It protects the **record**, not each **field**.
+
+**The fix:** leave `role` out of `UserUpdate`, and change roles in a separate route for admins only.
+
+```python
+# General example
+class RoleUpdate(BaseModel):
+    role: Role
+
+
+@router.patch("/{user_id}/role", response_model=UserRead, dependencies=[Depends(require_admin)])
+def change_role(user_id: str, body: RoleUpdate) -> User: ...
+```
+
+`UserCreate` in my project already works this way: it has no `role` field, and the service always sets `Role.USER`. An invalid role such as `"boss"` never gets in, because `Role` is an enum.
+
+**Where does the first admin come from?** Nobody can register as one. A script or a direct change in the database creates it, never a public route.
+
+**Interview Q:** *Users may edit their own account. How do you stop them from making themselves admin?*
+
+The update model has no `role` field, so the server never reads it. Roles change only through a separate admin route. A test sends `role: "admin"` as a normal user and checks that the role didn't change.
+
+**Interview Q:** *What are vertical and horizontal privilege escalation?*
+
+**Vertical** is getting a higher role, such as a user who becomes an admin. **Horizontal** is reaching the data of another user with the same role. A role rule stops the first, and an ownership check stops the second.
