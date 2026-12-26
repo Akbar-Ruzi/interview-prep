@@ -161,7 +161,7 @@ flowchart TD
     F --> G[("Supabase PostgreSQL")]
 ```
 
-(The router and the service are planned.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
+(The router has no routes yet, and the service is planned.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
 
 **The four operations with a session:**
 

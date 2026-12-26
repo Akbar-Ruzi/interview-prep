@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The inventory router exists and is protected, but it has no routes yet. The routes, schemas and service follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -13,10 +13,11 @@
 4. From `uvicorn` to ready: what happens when the app starts
 5. The whole life of a request, from React to Supabase and back
 6. Two dependencies in one route, and passing the session on
-7. Table model or schema: `table=True` doesn't validate
-8. `POST /inventory/orders/inbound`: three inputs become one row
-9. `POST /inventory/orders/outbound`: check everything, then save
-10. One list from two tables
+7. The login check on the router, and the user in the route
+8. Table model or schema: `table=True` doesn't validate
+9. `POST /inventory/orders/inbound`: three inputs become one row
+10. `POST /inventory/orders/outbound`: check everything, then save
+11. One list from two tables
 
 ---
 
@@ -67,7 +68,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine, `get_db`, the three tables and their creation at startup were written. The inventory schemas, routes and service were not.
+On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup and the empty, protected router were written. The inventory schemas, routes and service were not.
 
 **Four things to remember:**
 
@@ -398,7 +399,7 @@ flowchart TD
     P --> INV["Inventory"]
 ```
 
-The two inventory files are planned. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
+The inventory router has no routes yet, and its service is planned. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
 
 **Interview Q:** *Why pass the session to the service instead of opening one there?*
 
@@ -410,7 +411,102 @@ No, not if I call the function myself. FastAPI only fills in `Depends` for route
 
 ---
 
-### 7. Table model or schema: `table=True` doesn't validate
+### 7. The login check on the router, and the user in the route
+
+```python
+# routers/inventory.py
+# The login check is on the router, so no inventory route can be left open by mistake.
+router = APIRouter(
+    prefix="/inventory",
+    tags=["inventory"],
+    dependencies=[Depends(get_current_user)],
+)
+```
+
+`get_current_user` **returns** a `User`, but on the router nobody receives it. FastAPI runs the function only for its check. The routes are protected, but they don't know who is asking.
+
+| | On the router: `dependencies=[...]` | In the route: `user: Annotated[User, Depends(...)]` |
+|---|---|---|
+| Login needed | Yes | Yes |
+| Applies to | All routes, also future ones | Only this route |
+| Route gets the user | **No** | Yes |
+| Good for | "Must be logged in" | "Who did this?" |
+
+`GET /inventory/products` only needs the check. `POST /inventory/orders/inbound` must save `user_uuid`, so it needs the user too:
+
+```python
+@router.post("/orders/inbound")          # planned, simplified
+def log_delivery(user: Annotated[User, Depends(get_current_user)]):
+    ...                                  # user.id is available here
+```
+
+**Forgetting `Depends` gives a strange error.** With only `user` as a parameter, FastAPI thinks it's part of the URL query. A logged-in client gets a **422**: `Field required`, in `query`, `user`.
+
+**Now `get_current_user` is there twice. Does it run twice?** No. FastAPI remembers the result for the current request:
+
+```mermaid
+flowchart TD
+    A["Incoming request"] --> B["Router-level dependency"]
+    B --> C["Execute get_current_user()"]
+    C --> D["Cache authenticated User"]
+    D --> E["Endpoint-level dependency"]
+    E --> F["Reuse cached User"]
+    F --> G["Inject User into endpoint"]
+    G --> H["Access user.id"]
+```
+
+I counted the calls:
+
+| Case | Calls |
+|---|---|
+| On the router **and** in the route, one request | 1 |
+| Two requests | 2: the memory is only for one request |
+| In the route with `Depends(get_current_user, use_cache=False)` | 2 in one request |
+
+So writing it twice costs nothing: the user is read from TinyDB only once. And a deactivated user is still stopped at their next request, because nothing is kept between requests.
+
+The same memory gives **one session per request**: if the route and another dependency both use `Depends(get_db)`, they get the same session, and so one transaction.
+
+**The whole way of a protected request:**
+
+```mermaid
+flowchart TD
+    A["React / Next.js frontend"] --> B["GET /inventory/supplies"]
+    B --> C["FastAPI application"]
+    C --> D["Match inventory route"]
+    D --> E["Depends(get_current_user)"]
+    E --> F["Extract JWT"]
+    F --> G["decode_access_token()"]
+    G --> H{"Valid token?"}
+    H -->|No| I["401 Unauthorized"]
+    H -->|Yes| J["Extract user ID"]
+    J --> K["get_user_by_id()"]
+    K --> L[("TinyDB")]
+    L --> M{"User exists and active?"}
+    M -->|No| N["Reject request"]
+    M -->|Yes| O["Execute inventory endpoint"]
+    O --> P[("Supabase PostgreSQL")]
+    P --> Q["Return JSON response"]
+    Q --> A
+```
+
+(The path is an example. The real one is `/inventory/products`. "Reject request" is also a 401, with the same text, so nobody learns which check failed.)
+
+**The route is matched before the login check.** Without a token, an unknown path such as `/inventory/zzz` gives 404, not 401, and a wrong method gives 405. So the login protects the data, but it doesn't hide which paths exist.
+
+**Express comparison:** `router.use(requireAuth)` protects all routes, and the middleware puts the user in `req.user` for everyone. In FastAPI, a route sees the user only if it asks for it, and then the type is known.
+
+**Interview Q:** *You put `Depends(get_current_user)` on the router. How does a route get the user?*
+
+Not automatically: the router only runs the check and drops the result. The route also asks for it as a parameter. FastAPI caches dependencies within a request, so it still runs only once.
+
+**Interview Q:** *Does FastAPI call the same dependency several times in one request?*
+
+By default no. It calls it once and shares the result with everything in that request. The next request starts fresh. `use_cache=False` turns this off.
+
+---
+
+### 8. Table model or schema: `table=True` doesn't validate
 
 SQLModel classes look like Pydantic models, so it's tempting to use one class for everything. But a class with `table=True` **skips validation** when you create an object:
 
@@ -466,7 +562,7 @@ Table models don't validate when they're created, and the table and the API need
 
 ---
 
-### 8. `POST /inventory/orders/inbound`: three inputs become one row
+### 9. `POST /inventory/orders/inbound`: three inputs become one row
 
 Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
 
@@ -536,7 +632,7 @@ This path is the only link between the two databases.
 | `inventory_models.py` | How is the data stored? |
 | `inventory_schemas.py` (planned) | What does the API accept and return? |
 | `inventory_service.py` (planned) | Which business rules apply? |
-| `routers/inventory.py` (planned) | Which URLs can the client use? |
+| `routers/inventory.py` (no routes yet) | Which URLs can the client use? |
 
 **Interview Q:** *A request has no token and an invalid body. Is the answer 401 or 422?*
 
@@ -548,7 +644,7 @@ FastAPI checks the token and loads the user, opens a session and validates the b
 
 ---
 
-### 9. `POST /inventory/orders/outbound`: check everything, then save
+### 10. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -615,7 +711,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 10. One list from two tables
+### 11. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 
