@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, and the last three are about `inventory_schemas.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, and the last two are about `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -17,6 +17,8 @@
 8. `Quantity = Annotated[int, Field(...)]`: a rule with a name
 9. `from_attributes=True`: from a database object to a schema
 10. A discriminated union in Pydantic
+11. `type[SupplyDelivery]`: the class itself, not an object
+12. A dictionary comprehension over two dictionaries
 
 ---
 
@@ -537,3 +539,121 @@ After `if (order.order_type === "inbound")`, TypeScript knows that `vendor_name`
 **Interview Q:** *What is a discriminated union, and why use it?*
 
 A choice between several types, where one field with a fixed value says which one it is. Impossible combinations are refused, the error messages are clear, and the code knows which fields exist after checking that one field.
+
+---
+
+### 11. `type[SupplyDelivery]`: the class itself, not an object
+
+One function adds up deliveries **or** consumptions. The caller passes the table's class:
+
+```python
+# inventory_service.py
+def _total_quantity_by_supply(
+    session: Session,
+    order_table: type[SupplyDelivery] | type[SupplyConsumption],
+    supply_id: int | None,
+) -> dict[int, int]:
+    query = select(order_table.supply_id, func.sum(order_table.quantity)).group_by(
+        order_table.supply_id
+    )
+    ...
+
+delivered = _total_quantity_by_supply(session, SupplyDelivery, supply_id)      # no brackets ()
+```
+
+In Python, a class is also a value: you can store it in a variable or pass it to a function.
+
+| Type hint | What you pass | Meaning |
+|---|---|---|
+| `SupplyDelivery` | `SupplyDelivery(quantity=5, ...)` | One delivery: one **row** |
+| `type[SupplyDelivery]` | `SupplyDelivery` | The class: the whole **table** |
+
+The query needs the table. `SupplyDelivery.quantity` is the column. On an object, `delivery.quantity` is only a number, such as 5.
+
+**What if I write `SupplyDelivery | SupplyConsumption`, without `type[]`?** The code still runs and gives the same result, because Python doesn't check type hints. But the hint is wrong. In a small test with two table classes `A` and `B`, mypy (a type checker) refused the correct call:
+
+```text
+Argument 1 to "bad" has incompatible type "type[A]"; expected "A | B"
+```
+
+The wrong hint also allows the wrong call: passing an object. With the real function, that failed only when it ran: `ArgumentError: GROUP BY expression expected`. With `type[...]`, the type checker finds this mistake before.
+
+**The same in TypeScript:** `SupplyDelivery` is the type of an object, and `typeof SupplyDelivery` is the type of the class:
+
+```ts
+function total(orderTable: typeof SupplyDelivery | typeof SupplyConsumption) { ... }
+```
+
+**Interview Q:** *What's the difference between `x: User` and `x: type[User]`?*
+
+`x: User` is an object, one user. `x: type[User]` is the class itself, for example to create objects from it or to use it as a table in a query.
+
+**Interview Q:** *Does Python check type hints when the program runs?*
+
+No, not by itself. They help the editor, a type checker such as mypy, and the reader. Some libraries, such as Pydantic and FastAPI, read them and do check the data.
+
+---
+
+### 12. A dictionary comprehension over two dictionaries
+
+A **dictionary comprehension** builds a dictionary in one expression: `{key: value for item in iterable}`. The project uses one to subtract two dictionaries:
+
+```python
+# inventory_service.py
+return {
+    id_: delivered.get(id_, 0) - consumed.get(id_, 0) for id_ in delivered.keys() | consumed.keys()
+}
+```
+
+The same as a normal loop:
+
+```python
+stock = {}
+for id_ in delivered.keys() | consumed.keys():
+    stock[id_] = delivered.get(id_, 0) - consumed.get(id_, 0)
+return stock
+```
+
+With `delivered = {1: 300, 2: 200, 3: 300}` and `consumed = {1: 50, 2: 50}`:
+
+| `id_` | `delivered.get(id_, 0)` | `consumed.get(id_, 0)` | Stock |
+|---|---|---|---|
+| 1 | 300 | 50 | 250 |
+| 2 | 200 | 50 | 150 |
+| 3 | 300 | 0 (missing) | 300 |
+
+**Three details in this line:**
+
+**1. `.keys() | .keys()` joins the keys of both, each one once.** The result is a `set`. A loop over only `delivered` would miss an id that is only in `consumed`. A set has no fixed order, so sort it when the order matters.
+
+**2. `.get(id_, 0)` gives 0 for a missing key.** `consumed[3]` would raise a `KeyError`.
+
+**3. `id_` ends with an underscore** because `id()` is already a built-in Python function. The underscore avoids hiding it. At the **start** of a name, as in `_total_quantity_by_supply`, it means something else: "only for use inside this file".
+
+**The sign `|` has several meanings:**
+
+| Expression | Result |
+|---|---|
+| `int \| None` | A type: a number or `None` |
+| `{1, 2} \| {2, 3}` | A set with all values: `{1, 2, 3}` |
+| `a.keys() \| b.keys()` | A set with all keys |
+| `a \| b` (two dictionaries) | A merged dictionary; for the same key, `b` wins |
+
+The last one is a trap here: `delivered | consumed` gave `{1: 50, 2: 50, 3: 300}`. It replaces the values and doesn't calculate.
+
+**The same in TypeScript,** with a `Map`, because the keys of a normal object become strings:
+
+```ts
+const ids = new Set([...delivered.keys(), ...consumed.keys()]);
+const stock = new Map(
+  [...ids].map((id) => [id, (delivered.get(id) ?? 0) - (consumed.get(id) ?? 0)] as const),
+);
+```
+
+**Interview Q:** *How do you combine two dictionaries when some keys are missing in one of them?*
+
+I loop over the union of the keys, `a.keys() | b.keys()`, and read each value with `.get(key, 0)`. So no key is lost and none raises a `KeyError`.
+
+**Interview Q:** *What does an underscore before or after a name mean in Python?*
+
+Before the name (`_helper`): internal, please don't use it from outside. Python doesn't enforce it. After the name (`id_`, `class_`): only there to avoid a conflict with a built-in name or a keyword.

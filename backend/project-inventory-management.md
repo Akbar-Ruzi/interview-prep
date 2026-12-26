@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router exists and is protected, but it has no routes yet. The routes and the service follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router exists and is protected, but it has no routes yet. The service, `inventory_service.py`, calculates the stock. The routes and the other service functions follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -68,7 +68,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup the empty, protected router and the schemas were written. The inventory routes and service were not.
+On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup, the empty, protected router, the schemas and the stock calculation were written. The inventory routes were not.
 
 **Four things to remember:**
 
@@ -372,7 +372,7 @@ Both are safe, and an unused session never takes a connection. But "user first" 
 **The service gets the session as a normal argument:**
 
 ```python
-# inventory_service.py (planned)
+# inventory_service.py (this function is planned)
 def list_products(session: Session) -> list[MedicalSupply]:
     return session.exec(select(MedicalSupply)).all()
 ```
@@ -399,7 +399,7 @@ flowchart TD
     P --> INV["Inventory"]
 ```
 
-The inventory router has no routes yet, and its service is planned. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
+The inventory router has no routes yet, and its service only calculates the stock so far. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
 
 **Interview Q:** *Why pass the session to the service instead of opening one there?*
 
@@ -606,7 +606,7 @@ Table models don't validate when they're created, and the table and the API need
 Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
 
 ```python
-# inventory_service.py (planned, simplified: the check that the supply exists is left out)
+# inventory_service.py (this function is planned, and simplified: the check that the supply exists is left out)
 def create_delivery(session: Session, data: SupplyDeliveryCreate, user: User) -> SupplyDelivery:
     delivery = SupplyDelivery(**data.model_dump(), user_uuid=user.id)
     session.add(delivery)
@@ -670,8 +670,34 @@ This path is the only link between the two databases.
 | `database.py` | How do we connect? |
 | `inventory_models.py` | How is the data stored? |
 | `inventory_schemas.py` | What does the API accept and return? |
-| `inventory_service.py` (planned) | Which business rules apply? |
+| `inventory_service.py` | Which business rules apply? |
 | `routers/inventory.py` (no routes yet) | Which URLs can the client use? |
+
+**How the files work together** (a **layered architecture**):
+
+```mermaid
+flowchart TD
+    C["Client / Frontend"] --> M["main.py"]
+    M --> R["routers/inventory.py"]
+    R --> S["inventory_schemas.py"]
+    R --> D["database.py"]
+    R --> V["inventory_service.py"]
+    D -->|Provides Session| V
+    V --> O["inventory_models.py"]
+    V -->|Executes queries| P[("Supabase PostgreSQL")]
+```
+
+The session doesn't go directly from `database.py` to the service. The route gets it with `Depends(get_db)` and passes it on.
+
+**The service and the database share the work.** For the stock:
+
+| PostgreSQL | Python (`inventory_service.py`) |
+|---|---|
+| Filters the rows (`WHERE`) | Builds the query |
+| Groups them by supply (`GROUP BY`) | Turns the rows into a dictionary |
+| Adds up each group (`SUM`) | Subtracts consumed from delivered, with 0 for a missing supply |
+
+The big work, going through all orders, stays in the database. Python gets only one row per supply.
 
 **Interview Q:** *A request has no token and an invalid body. Is the answer 401 or 422?*
 

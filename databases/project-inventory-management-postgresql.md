@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The queries aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The stock calculation is written in `services/api/inventory_service.py`. The other queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -26,19 +26,20 @@
 **Calculating stock**
 
 11. Calculate the stock, don't store it
-12. Two traps with `SUM`: no rows, and joined rows
-13. The N+1 query problem
+12. `GROUP BY`: one total per supply, with an optional filter
+13. Two traps with `SUM`: no rows, and joined rows
+14. The N+1 query problem
 
 **Several users at once**
 
-14. Two people take the last units: a transaction isn't enough
+15. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-15. What is Supabase, and who does what?
-16. The connection string, the driver and the pooler
-17. The engine connects late, and `pool_pre_ping` replaces dead connections
-18. Supabase's second door: the Data API
+16. What is Supabase, and who does what?
+17. The connection string, the driver and the pooler
+18. The engine connects late, and `pool_pre_ping` replaces dead connections
+19. Supabase's second door: the Data API
 
 ---
 
@@ -161,7 +162,7 @@ flowchart TD
     F --> G[("Supabase PostgreSQL")]
 ```
 
-(The router has no routes yet, and the service is planned.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
+(The router has no routes yet, and the service only calculates the stock so far.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
 
 **The four operations with a session:**
 
@@ -617,19 +618,42 @@ current_stock = total delivered − total consumed
 ```
 
 ```python
-def get_stock(db: Session, supply_id: int) -> int:
-    delivered = db.exec(
-        select(func.coalesce(func.sum(SupplyDelivery.quantity), 0))
-        .where(SupplyDelivery.supply_id == supply_id)
-    ).one()
-    consumed = db.exec(
-        select(func.coalesce(func.sum(SupplyConsumption.quantity), 0))
-        .where(SupplyConsumption.supply_id == supply_id)
-    ).one()
-    return delivered - consumed
+# inventory_service.py
+def get_stock_by_supply(session: Session, supply_id: int | None = None) -> dict[int, int]:
+    delivered = _total_quantity_by_supply(session, SupplyDelivery, supply_id)
+    consumed = _total_quantity_by_supply(session, SupplyConsumption, supply_id)
+    return {
+        id_: delivered.get(id_, 0) - consumed.get(id_, 0) for id_ in delivered.keys() | consumed.keys()
+    }
+
+
+def get_stock(session: Session, supply_id: int) -> int:
+    return get_stock_by_supply(session, supply_id).get(supply_id, 0)
 ```
 
-With deliveries of 100 and 50, and consumptions of 30 and 10, it returns 110.
+Three functions, each with one job:
+
+```mermaid
+flowchart TD
+    A["get_stock"] --> B["get_stock_by_supply"] --> C["_total_quantity_by_supply"]
+```
+
+| Function | Job | Example result |
+|---|---|---|
+| `_total_quantity_by_supply` | Add up **one** table, per supply | `{1: 300, 2: 200, 3: 300}` |
+| `get_stock_by_supply` | Delivered minus consumed, for all supplies or one | `{1: 250, 2: 150, 3: 300}` |
+| `get_stock` | The stock of one supply, as a number | `250` |
+
+The data behind these results:
+
+| Supply | Delivered | Consumed | Stock |
+|---|---|---|---|
+| 1 | 100 + 200 | 30 + 20 | 250 |
+| 2 | 150 + 50 | 50 | 150 |
+| 3 | 300 | nothing | 300 |
+| 4 | nothing | nothing | 0 |
+
+**Zero has two meanings.** `get_stock` returned 0 for supply 4, which has no orders, and also for supply 999, which doesn't exist. So a route must check separately that the supply exists, and answer 404 if not.
 
 This works like a bank account: the bank keeps every payment, and the balance is their sum. A list where rows are only added is called a **ledger**, or append-only log.
 
@@ -642,7 +666,7 @@ This works like a bank account: the bank keeps every payment, and the balance is
 
 **When it gets slow:** an index on `supply_id` helps first. Later, save a total from time to time (a **snapshot**) and add only the newer rows. The history stays the source of truth.
 
-**For the whole company, not per clinic.** `get_stock` filters only by supply. So clinic 2 can consume what was delivered to clinic 1. The stock of one clinic needs a second filter, on `clinic_id`, in both sums. The project leaves this out on purpose.
+**For the whole company, not per clinic.** The totals are grouped only by `supply_id`. So clinic 2 can consume what was delivered to clinic 1. The stock of one clinic needs a second filter, on `clinic_id`, in both sums. The project leaves this out on purpose.
 
 **A quantity must be greater than 0.** A delivery of −5 would quietly remove stock and skip the "enough stock?" check.
 
@@ -654,7 +678,95 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 12. Two traps with `SUM`: no rows, and joined rows
+### 12. `GROUP BY`: one total per supply, with an optional filter
+
+**`SUM`** adds up rows. **`GROUP BY`** first sorts the rows into groups, so you get one sum **per group**:
+
+```python
+# inventory_service.py
+def _total_quantity_by_supply(
+    session: Session,
+    order_table: type[SupplyDelivery] | type[SupplyConsumption],
+    supply_id: int | None,
+) -> dict[int, int]:
+    query = select(order_table.supply_id, func.sum(order_table.quantity)).group_by(
+        order_table.supply_id
+    )
+    if supply_id is not None:
+        query = query.where(order_table.supply_id == supply_id)
+    return dict(session.exec(query).all())
+```
+
+`func.sum(...)` writes `SUM(...)` in the SQL. `func.count`, `func.avg`, `func.min` and `func.max` work the same way. PostgreSQL does the adding, not Python.
+
+```mermaid
+flowchart TD
+    D["SupplyDelivery"] --> S1["Supply ID 1"] --> A1["100 + 200"] --> R1["300"]
+    D --> S2["Supply ID 2"] --> A2["150 + 50"] --> R2["200"]
+    D --> S3["Supply ID 3"] --> A3["300"] --> R3["300"]
+```
+
+Without `GROUP BY`, `SELECT SUM(quantity)` gives one number for everything: 800.
+
+**The whole function, step by step:**
+
+```mermaid
+flowchart TD
+    A["Construct SELECT query"] --> B["Add GROUP BY"]
+    B --> C{"Is supply_id provided?"}
+    C -->|Yes| D["Add WHERE condition"]
+    C -->|No| E["Keep original query"]
+    D --> F["session.exec"]
+    E --> F
+    F --> G[("PostgreSQL")]
+    G --> H["Retrieve rows using .all"]
+    H --> I["Convert rows using dict"]
+    I --> J["Return dictionary"]
+```
+
+**The filter is optional.** One function covers "all supplies" and "one supply". With `supply_id=1`, this SQL was sent:
+
+```sql
+SELECT supply_id, SUM(quantity)
+FROM supplydelivery
+WHERE supply_id = 1
+GROUP BY supply_id;
+```
+
+`WHERE` comes before `GROUP BY`, although the code calls `.where()` last. SQLAlchemy puts the parts in the right order.
+
+**Keep the result of `.where()`.** It doesn't change the query; it returns a **new** one. I wrote `query.where(...)` without `query =`, and got the totals of all three supplies, with no error. It's like `array.concat()` in JavaScript, not like `array.push()`.
+
+**From rows to a dictionary.** `.all()` returned `[(3, 300), (2, 200), (1, 300)]`. Each item is a SQLAlchemy `Row`, which behaves like a tuple. `dict()` takes the first value as the key and the second as the value. It needs exactly two values per row. In JavaScript, it's `Object.fromEntries(rows)`, but there the keys become strings.
+
+The rows came back as 3, 2, 1. `GROUP BY` promises no order, so add `ORDER BY` when the order matters.
+
+**No rows means no group.** A supply without orders is **missing** from the result; it doesn't appear with 0. That's why the code reads it with `.get(supply_id, 0)`.
+
+**`WHERE` or `HAVING`?**
+
+| | Filters | Example |
+|---|---|---|
+| `WHERE` | Rows, **before** grouping | Only supply 1 |
+| `HAVING` | Groups, **after** the sum | Only supplies with more than 250 delivered |
+
+`WHERE SUM(quantity) > 250` failed: `aggregate functions are not allowed in WHERE`. With `.having(func.sum(...) > 250)`, I got supplies 1 and 3.
+
+**Interview Q:** *What does `GROUP BY` do?*
+
+It puts rows with the same value into one group, and functions like `SUM` or `COUNT` then return one result per group. Every selected column must be in the `GROUP BY` or inside such a function. Otherwise, PostgreSQL refuses the query: `column ... must appear in the GROUP BY clause or be used in an aggregate function`.
+
+**Interview Q:** *What's the difference between `WHERE` and `HAVING`?*
+
+`WHERE` filters rows before they're grouped. `HAVING` filters the groups afterwards, so it can use the sum. If both would work, I use `WHERE`, because the database then has fewer rows to group.
+
+**Interview Q:** *Why add up in SQL and not in Python?*
+
+The database sends one row per supply instead of every order. With a million orders and 50 supplies, that's 50 rows over the network.
+
+---
+
+### 13. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -664,6 +776,8 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 | `func.coalesce(func.sum(SupplyDelivery.quantity), 0)` | `0` |
 
 `None - None` raises a `TypeError`. **`COALESCE`** returns its first value that isn't `NULL`, like `sum ?? 0` in JavaScript.
+
+The project's code doesn't need it: with `GROUP BY`, a supply without rows has no group at all, and `.get(id_, 0)` gives the 0. The trap is there when you use `SUM` **without** `GROUP BY`.
 
 **Trap 2: joining two lists multiplies the rows.** It's tempting to get both sums in one query:
 
@@ -691,7 +805,11 @@ delivery   consumption
 
 The query says 220 in stock. The right answer is 110. This is called a **fan-out**, and nothing warns you.
 
-**The fix:** sum each table alone, then combine. For one supply, `get_stock` uses two queries. For a list, group first and join the two results:
+**The fix:** sum each table alone, then combine. There are two ways.
+
+**Way 1, used in the project: two grouped queries, combined in Python.** Easy to read, and always two queries, for 1 or 1,000 supplies. Between the two queries, another request can save an order, so a list can be slightly out of date. Before recording a consumption, lock the supply row first.
+
+**Way 2: one query.** Group in subqueries and join the two results. General example:
 
 ```python
 delivered = (
@@ -725,7 +843,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 13. The N+1 query problem
+### 14. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -767,6 +885,25 @@ flowchart LR
 
 Each query travels over the network. With a hosted database and 20 ms per trip, 22 queries take almost half a second, and one takes 20 ms.
 
+**It also happens without lazy loading.** Any function that runs a query becomes a problem inside a loop:
+
+```python
+for supply in supplies:
+    stock = get_stock(session, supply.id)          # 2 queries for each supply
+
+stock_by_supply = get_stock_by_supply(session)     # 2 queries in total
+for supply in supplies:
+    stock = stock_by_supply.get(supply.id, 0)      # no query
+```
+
+I counted 20 queries for 10 supplies in the first loop. The number grows with the list:
+
+| Supplies | `get_stock` in a loop | `get_stock_by_supply` once |
+|---|---|---|
+| 10 | 20 | 2 |
+| 100 | 200 | 2 |
+| 1,000 | 2,000 | 2 |
+
 **How to notice it:** `create_engine(url, echo=True)` prints every query. The number of queries must not grow with the number of rows.
 
 **A related error: `DetachedInstanceError`.** If `delivery.supply` is used after the session is closed, there's no connection left to load it. Load it before, with a join.
@@ -783,7 +920,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 14. Two people take the last units: a transaction isn't enough
+### 15. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -854,7 +991,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 15. What is Supabase, and who does what?
+### 16. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -912,7 +1049,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 16. The connection string, the driver and the pooler
+### 17. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -968,7 +1105,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 17. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 18. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1015,7 +1152,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 18. Supabase's second door: the Data API
+### 19. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 
