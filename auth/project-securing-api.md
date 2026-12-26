@@ -35,6 +35,7 @@
 16. The whole workflow in six steps
 17. Access levels: public, logged in, owner or admin
 18. Changing a role needs its own rule
+19. The big picture: one page to review before an interview
 
 ---
 
@@ -974,3 +975,63 @@ The update model has no `role` field, so the server never reads it. Roles change
 **Interview Q:** *What are vertical and horizontal privilege escalation?*
 
 **Vertical** is getting a higher role, such as a user who becomes an admin. **Horizontal** is reaching the data of another user with the same role. A role rule stops the first, and an ownership check stops the second.
+
+---
+
+### 19. The big picture: one page to review before an interview
+
+**In one sentence:** before this project, anyone who knew a URL could call the API. After it, every sensitive request must show **who** is calling, and the API decides **what** they may do.
+
+**The parts** (`/profiles` and Supabase are planned):
+
+```text
+React frontend
+      │  HTTP + JWT
+      ▼
+FastAPI
+  routers/          /auth  /users  /profiles  /suppliers    HTTP only
+  dependencies.py   get_current_user                        the guard
+  user_service.py   business rules
+  security.py       bcrypt + JWT
+  database.py       the only file that talks to TinyDB
+      │
+      ├── TinyDB      users, profiles, suppliers
+      └── Supabase    inventory (next project)
+```
+
+**The story of one user:**
+
+1. **Register:** the password is hashed, and the role is always `user`.
+2. **Log in:** the password is checked against the hash, and the user gets a signed token that expires.
+3. **Call a protected route:** the token goes in the `Authorization: Bearer` header.
+4. **The guard checks:** is the token valid, and is the user still active? If not, **401**.
+5. **The rule checks:** may this user do this? If not, **403**.
+6. **The route runs.**
+
+Steps 1 to 4 are **authentication** (who are you?). Step 5 is **authorization** (what may you do?).
+
+**The 8 phases, and what was done by December 25, 2026:**
+
+| Phase | Goal | Status |
+|---|---|---|
+| 1. Setup | Inspect the repo, add packages | Done |
+| 2. Models | `User`, `Profile`, roles | User done, profile missing |
+| 3. Services | Business rules | Register and find a user done, update and delete missing |
+| 4. Security | bcrypt, JWT, `get_current_user` | Done |
+| 5. Endpoints | 9 routes | 3 of 9: register, login, `/auth/me` |
+| 6. Protection | Lock existing routes, add owner and admin rules | Missing: 7 routes are still open |
+| 7. Testing | Good and bad requests | No tests for these routes yet |
+| 8. Delivery | Docs and pull request | First part merged |
+
+**The next project needs two things from here:** `get_current_user`, to know who is acting, and the user's UUID, saved as `user_uuid` in each inventory record. Both work already.
+
+**Four things to remember:**
+
+- **Hash passwords, sign tokens.** A JWT is signed, not encrypted, so never put secrets in it.
+- **A valid token isn't permission.** Check the owner or the role too.
+- **Load the user on each request,** so a deactivated account is blocked at once.
+- **Each layer has one job,** so TinyDB can be replaced without touching the routes.
+
+**Interview Q:** *Describe this project in 30 seconds, including what's left to do.*
+
+"I secured a FastAPI backend for a healthcare company. Passwords are stored as bcrypt hashes, and login returns a signed JWT that expires. One shared dependency verifies the token and loads the user, so protecting a route takes one line. The code is layered: routes, services and data access. Next, I'm adding ownership and role checks, because a valid token only proves who you are."
