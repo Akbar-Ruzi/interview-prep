@@ -28,6 +28,7 @@
 12. `authenticate_user`: three failures, one answer
 13. The 401 and its `WWW-Authenticate` header
 14. `get_current_user`: a valid token isn't enough
+15. `GET /auth/me`: the whole request, and how it differs from login
 
 ---
 
@@ -719,7 +720,20 @@ flowchart TD
     H -->|Yes| Y["Allow authenticated request"]
 ```
 
-"Extract JWT" is the job of `oauth2_scheme`. If there is no token to extract, the request stops there with a 401. The diagram doesn't show that.
+"Extract JWT" is the job of `oauth2_scheme`. If there is no token to extract, the request stops there with a 401. This diagram doesn't show that, but the one in concept 15 does.
+
+**Why the database lookup matters:**
+
+| Time | Event |
+|---|---|
+| 10:00 | The user logs in and gets a token that is valid for 30 minutes |
+| 10:10 | An administrator deactivates the account |
+| 10:15 | The user requests `/auth/me` |
+| 10:30 | The token expires |
+
+At 10:15 the token is still valid: the signature is right and it hasn't expired. Only the database knows about the change, so the lookup is what stops the request. Without it, the user would keep access until 10:30.
+
+**`credentials_error` is created once and raised in two places.** Creating an exception doesn't stop anything; only `raise` does. It's like `const error = new Error("...")` and a later `throw error` in JavaScript. Both failures then give exactly the same answer.
 
 A route is protected when it asks for the user:
 
@@ -745,8 +759,68 @@ def read_me(user: Annotated[User, Depends(get_current_user)]) -> User:
 
 **Interview Q:** *The token is valid. Why look up the user in the database?*
 
-The token only shows what was true at login. The account may have been deleted or deactivated since then. The lookup also gives the route the current role.
+The token only shows what was true at login. The account may have been deleted or deactivated since then. The lookup also gives the route the current role: in my test, a user who became an admin after login could use an admin route with the old token.
 
 **Interview Q:** *Walk me through a request to a protected route.*
 
 The client sends `Authorization: Bearer <token>`. The server takes out the token, checks the signature and expiry, reads the user id from `sub`, and loads the user. If any step fails, the answer is a 401. If not, the route runs with that user.
+
+---
+
+### 15. `GET /auth/me`: the whole request, and how it differs from login
+
+`/auth/me` answers "who am I?". A frontend calls it after login, or after a page reload, to show the user's email and role.
+
+```ts
+// General example
+const response = await fetch("http://localhost:8000/auth/me", {
+  headers: { Authorization: `Bearer ${accessToken}` },
+});
+const user = await response.json();   // { id, email, role, is_active, created_at }
+```
+
+The request has no user id and no email. The server takes the id from the signed token.
+
+```mermaid
+flowchart TD
+    A["Frontend requests GET /auth/me"] --> B["FastAPI resolves dependencies"]
+    B --> C["oauth2_scheme"]
+    C --> D["Bearer token provided?"]
+    D -->|No| X["401 Unauthorized"]
+    D -->|Yes| E["get_current_user"]
+    E --> F["decode_access_token"]
+    F --> G["Valid token and user ID?"]
+    G -->|No| X
+    G -->|Yes| H["get_user_by_id"]
+    H --> I[("TinyDB")]
+    I --> J["User exists and is active?"]
+    J -->|No| X
+    J -->|Yes| K["Return User object"]
+    K --> L["Inject User into read_me"]
+    L --> M["Filter through UserRead"]
+    M --> N["200 OK"]
+```
+
+All three "No" arrows give a 401, but the first one comes from `oauth2_scheme` and has its own message, `Not authenticated`. The other two say `Could not validate credentials`.
+
+**Login and protected route side by side:**
+
+| | `POST /auth/login` | `GET /auth/me` |
+|---|---|---|
+| Purpose | Authenticate credentials | Identify the current user |
+| Input | Email and password | Bearer token |
+| Dependency | `OAuth2PasswordRequestForm` | `get_current_user` |
+| Database lookup | By email | By user ID |
+| Security operation | Verify password | Verify JWT |
+| JWT function | `create_access_token()` | `decode_access_token()` |
+| Response model | `Token` | `UserRead` |
+
+The slow bcrypt check runs only at login. The other requests check a signature, which is fast.
+
+**Interview Q:** *Why does `/auth/me` not take a user id?*
+
+The client could send someone else's id. The id in the token is signed, so the client can't change it. If a route does take an id from the client, the server must check that this user may see that record. Forgetting that check is a common security hole, called **IDOR** (insecure direct object reference).
+
+**Interview Q:** *What's the difference between the login route and a protected route?*
+
+Login checks a password and creates a token. A protected route checks the token and loads the user. The password is sent only once, and the token goes with every request after that.

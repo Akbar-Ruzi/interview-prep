@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Securing the API" (4Geeks Academy, started December 2026).
 > **Stack:** Python 3.15, FastAPI, Pydantic 2, TinyDB 4.9.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Supplier Directory API* notes, which cover `APIRouter`, `response_model`, `HTTPException` and the data access layer; the *StackMeet* notes, which cover 409 Conflict and why a unique index beats "check, then insert"; this project's Python notes, which cover the `UserCreate`, `User` and `UserRead` models, custom exceptions and `Annotated`; and the *Talent Pipeline Tracker* notes, which cover `URLSearchParams`.
-> Snippets come from `services/api/user_service.py`, and `users.py` and `auth.py` in `services/api/routers/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
+> Snippets come from `user_service.py`, `dependencies.py`, `database.py`, `routers/users.py` and `routers/auth.py` in `services/api/`. Snippets marked **General example** aren't in the project. Every output shown was checked by running it on a temporary database.
 
 ## Contents
 
@@ -14,6 +14,9 @@
 5. Dependency injection and `Depends`
 6. `Annotated[OAuth2PasswordRequestForm, Depends()]`, piece by piece
 7. The login is a form, not JSON
+8. `Depends(get_current_user)`: pass the function, don't call it
+9. A dependency with its own dependency
+10. `get_user_by_id` and `find_user_by_id`: one lookup, two layers
 
 ---
 
@@ -219,13 +222,29 @@ FastAPI filters the returned object according to the declared response model.
 
 Without `response_model`, FastAPI uses the return type as the response model. That's why `-> User` alone leaks the hash: the filter then allows every field of `User`.
 
+**When does the conversion happen?** After the function returns. `GET /auth/me` works the same way: `read_me` returns a full `User`, and FastAPI then does roughly this:
+
+```python
+# General example
+public = UserRead.model_validate(user, from_attributes=True)   # copies only the fields of UserRead
+public.model_dump_json()                                       # turns them into JSON text
+```
+
+- `from_attributes=True` lets Pydantic read the values from an object. Without it, a `User` is refused: `Input should be a valid dictionary or instance of UserRead`.
+- JSON has no date type, so `created_at` becomes text: `"2026-12-25T14:30:00Z"`.
+- **The `User` object itself doesn't change.** I called `read_me(user)` directly in Python, and the result still had `hashed_password`. Only the HTTP response is filtered.
+
 **Gotcha: returning a `Response` skips the filter.** If the route returns `JSONResponse(user.model_dump(mode="json"))`, FastAPI sends it as it is, and the hash is in the response even with `response_model=UserRead`.
 
-**TypeScript comparison:** a function typed to return `UserRead` accepts a `User` variable, because TypeScript allows extra properties there. Nothing is removed at runtime, so `res.json(user)` in Express would send the hash. You have to pick the fields yourself or parse with a Zod schema.
+**TypeScript comparison:** a function typed to return `UserRead` accepts a `User` variable, because TypeScript allows extra properties there. Nothing is removed at runtime, so `res.json(user)` in Express would send the hash. `type UserRead = Omit<User, "hashed_password">` doesn't help: types are gone when the code runs. You have to pick the fields yourself or parse with a Zod schema.
 
 **Interview Q:** *Why is the return type `User` if the response model is `UserRead`?*
 
 The function really returns a `User`, so the annotation is honest and the type checker passes. `response_model` tells FastAPI to convert it to `UserRead` before sending. When both are present, `response_model` decides the response.
+
+**Interview Q:** *A route returns an object with a password hash. How does FastAPI keep it out of the response?*
+
+With `response_model=UserRead`, FastAPI copies only the fields of `UserRead` from the returned object and sends those as JSON. The object inside the app still has the hash.
 
 **Interview Q:** *Someone removes `response_model=UserRead` and leaves `-> User`. What breaks?*
 
@@ -438,3 +457,148 @@ A 422. FastAPI treats an empty form field as missing, so the request is rejected
 **Interview Q:** *Why is the field called `username` when users log in with an email?*
 
 The OAuth2 standard fixes the name. The value can be any identifier, so the route passes `form.username` as the email.
+
+---
+
+### 8. `Depends(get_current_user)`: pass the function, don't call it
+
+```python
+# routers/auth.py (docstring left out)
+@router.get("/me", response_model=UserRead)
+def read_me(user: Annotated[User, Depends(get_current_user)]) -> User:
+    return user
+```
+
+There are no parentheses after `get_current_user`. You give FastAPI the **function itself**, and FastAPI calls it later, once for each request.
+
+| Code | What happens |
+|---|---|
+| `Depends(get_current_user)` | FastAPI keeps the function and calls it for each request |
+| `Depends(get_current_user())` | Python calls it right away, while the file loads. There is no request yet, so there is no token |
+
+I tried the second version. The app doesn't start:
+
+```text
+TypeError: get_current_user() missing 1 required positional argument: 'token'
+```
+
+A dependency without required parameters fails too, with a different message. `Depends` then gets the returned value, and a text such as `"v"` can't be called: `TypeError: 'v' is not a callable object`.
+
+**React comparison:** the same rule as an event handler.
+
+```tsx
+// General example
+<button onClick={handleClick}>Login</button>     // runs on each click
+<button onClick={handleClick()}>Login</button>   // runs during rendering
+```
+
+**Interview Q:** *Why does `Depends` take a function without parentheses?*
+
+FastAPI must run it for every request, with that request's data. Parentheses would run it once, when the file loads, before any request exists.
+
+---
+
+### 9. A dependency with its own dependency
+
+A dependency can ask for another dependency. This is a **sub-dependency** (or nested dependency). `read_me` needs a user, and `get_current_user` needs a token:
+
+```python
+# dependencies.py
+def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> User: ...
+
+# routers/auth.py
+def read_me(user: Annotated[User, Depends(get_current_user)]) -> User: ...
+```
+
+```mermaid
+flowchart BT
+    A["oauth2_scheme"] -->|Returns token string| B["get_current_user()"]
+    B -->|Returns User object| C["read_me()"]
+```
+
+FastAPI starts with the innermost one and works outward. If one raises an error, everything after it is skipped: without a token, `get_current_user` never runs.
+
+**Without `Depends`, you would write this in every route:**
+
+```python
+# General example: what FastAPI does for GET /auth/me
+token = oauth2_scheme(request)             # really async, so FastAPI awaits it
+user = get_current_user(token)
+result = read_me(user=user)
+response = UserRead.model_validate(result, from_attributes=True)
+```
+
+**The next step: roles.** A role check can build on `get_current_user` in the same way:
+
+```python
+# General example
+def require_admin(user: Annotated[User, Depends(get_current_user)]) -> User:
+    if user.role != Role.ADMIN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+    return user
+```
+
+I tested it: no token gives 401, a normal user 403, and an admin 200.
+
+**Protect a whole router at once.** When the routes don't need the user object, put the dependency on the router:
+
+```python
+# General example
+router = APIRouter(prefix="/suppliers", dependencies=[Depends(get_current_user)])
+```
+
+Every route in it now answers 401 without a valid token, and a new route can't be forgotten. The returned user isn't passed to the routes. A route that needs it asks for it as a parameter too.
+
+**Express comparison:** a chain of middleware, `router.get("/admin", requireAuth, requireAdmin, handler)`. In Express, you choose the order yourself. In FastAPI, the order comes from what each function asks for.
+
+**Interview Q:** *What is a sub-dependency?*
+
+A dependency that needs another dependency. FastAPI resolves the inner one first and passes its result to the outer one. For a protected route: token, then user, then route.
+
+**Interview Q:** *How would you protect twenty routes without repeating code?*
+
+I write the check once as a dependency and add it to the router with `dependencies=[Depends(get_current_user)]`. Routes that need the user also take it as a parameter. FastAPI still runs it only once per request.
+
+---
+
+### 10. `get_user_by_id` and `find_user_by_id`: one lookup, two layers
+
+The names look alike, but both functions exist, and one calls the other:
+
+```python
+# dependencies.py
+user = get_user_by_id(user_id)
+
+# user_service.py
+def get_user_by_id(user_id: str) -> User | None:
+    record = database.find_user_by_id(user_id)
+    return User(**record) if record else None
+
+# database.py
+def find_user_by_id(user_id: str) -> dict | None:
+    return users.get(UserRecord.id == user_id)
+```
+
+```mermaid
+flowchart TD
+    A["dependencies.py<br/>get_current_user()"] --> B["user_service.py<br/>get_user_by_id()"]
+    B -->|User or None| A
+    B --> C["database.py<br/>find_user_by_id()"]
+    C -->|dict or None| B
+    C --> D[("TinyDB")]
+    D -->|Record or None| C
+```
+
+| | `get_user_by_id()` | `find_user_by_id()` |
+|---|---|---|
+| File | `user_service.py` | `database.py` |
+| Layer | Service layer | Data access layer |
+| Responsibility | Retrieve and construct a `User` object | Query the database |
+| Return type | `User \| None` | `dict \| None` |
+| `role` in the result | `"user"` turned into `Role.USER` | `"user"`, plain text |
+
+**Why not call `find_user_by_id` directly?** `get_current_user` reads `user.is_active`. A dict has no such attribute, and nobody has checked its values. The service gives back a real `User`, and `dependencies.py` doesn't need to know that TinyDB exists.
+
+**Interview Q:** *Two functions look up a user by id. Isn't that duplicate code?*
+
+No, they have different jobs. The database function runs the query and returns raw data. The service function turns that data into a checked `User`. If I replace TinyDB with PostgreSQL, only the database function changes.
