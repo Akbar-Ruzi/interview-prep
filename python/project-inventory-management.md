@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, decorators and custom exceptions; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> All four concepts explain one small function, `get_db` in `database.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The last one is about `created_at` in `inventory_models.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -11,6 +11,7 @@
 2. Generator functions: `yield` pauses, `return` ends
 3. `Iterator[Session]`: the return type of a generator
 4. `get_db` by hand, step by step
+5. `default` or `default_factory`: pass the function, don't call it
 
 ---
 
@@ -204,3 +205,63 @@ TimeoutError: QueuePool limit of size 2 overflow 0 reached, connection timed out
 **Interview Q:** *What happens if you use `return` instead of `yield` inside a `with` block?*
 
 `return` leaves the block, so the object is closed before the caller gets it. A file would raise an error. A SQLAlchemy session opens again without a warning, and no code closes it anymore, so connections can run out.
+
+---
+
+### 5. `default` or `default_factory`: pass the function, don't call it
+
+```python
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class SupplyDelivery(SQLModel, table=True):
+    ...
+    created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
+```
+
+- **`default`** is one fixed value, made once, when Python reads the class.
+- **`default_factory`** is a **function**. It's called again for each new object.
+
+I created two objects with 50 ms between them:
+
+| Written | The two times |
+|---|---|
+| `default=datetime.now(UTC)` | **The same**: the time when the app started |
+| `default_factory=_utc_now` | Different, as they should be |
+
+The first version is a quiet bug. Every delivery gets the start time of the server, and no error appears.
+
+**`_utc_now` without brackets.** With brackets, the function runs immediately and gives a `datetime`, not a function. The class still loads. The error comes later, with the first object:
+
+```text
+TypeError: 'datetime.datetime' object is not callable
+```
+
+It's the same as `onClick={handleClick}` and `onClick={handleClick()}` in React.
+
+**Other uses:** `default_factory=uuid4` for a new id, `default_factory=list` for an empty list.
+
+**The same trap in a normal function.** A default value is made only once, so a list is shared between calls. General example:
+
+```python
+def add(item, items=[]):         # wrong
+    items.append(item)
+    return items
+
+
+add(1)      # [1]
+add(2)      # [1, 2]  ← the old list is still there
+```
+
+The fix is `items=None`, and then `if items is None: items = []` inside. Pydantic and SQLModel protect you here: they copy a list default for each object.
+
+**JavaScript is different:** `function add(item, items = [])` makes a new list for each call.
+
+**Interview Q:** *What's the difference between `default` and `default_factory`?*
+
+`default` is one value, made when the class is defined. `default_factory` is a function that runs for each new object. I use it for everything that must be new each time: the current time, a UUID or an empty list.
+
+**Interview Q:** *All your records have the same `created_at`. What's the likely bug?*
+
+The code uses `default=datetime.now(UTC)`. It ran once, when the app started. It must be `default_factory` with a function.

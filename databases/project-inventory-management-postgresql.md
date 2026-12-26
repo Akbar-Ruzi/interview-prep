@@ -3,33 +3,42 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/database.py`. The models and queries aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The queries aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
 **From Python classes to tables**
 
 1. What is an ORM? One class, one table
-2. Engine, connection and session
-3. `select` builds, `exec` runs, `all` collects
-4. `create_all` only creates missing tables
+2. SQLAlchemy, SQLModel and Pydantic: who does what?
+3. Engine, connection and session
+4. `select` builds, `exec` runs, `all` collects
+
+**Columns, keys and rules**
+
+5. `None` in Python, `NULL` in the database: where does the id come from?
+6. `unique=True` and `index=True`: does `sku` need both?
+7. A foreign key is a reference that the database checks
+8. `created_at`: a time needs its time zone
+9. `CHECK`: the database refuses bad values too
+10. `create_all` only creates missing tables
 
 **Calculating stock**
 
-5. Calculate the stock, don't store it
-6. Two traps with `SUM`: no rows, and joined rows
-7. The N+1 query problem
+11. Calculate the stock, don't store it
+12. Two traps with `SUM`: no rows, and joined rows
+13. The N+1 query problem
 
 **Several users at once**
 
-8. Two people take the last units: a transaction isn't enough
+14. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-9. What is Supabase, and who does what?
-10. The connection string, the driver and the pooler
-11. The engine connects late, and `pool_pre_ping` replaces dead connections
-12. Supabase's second door: the Data API
+15. What is Supabase, and who does what?
+16. The connection string, the driver and the pooler
+17. The engine connects late, and `pool_pre_ping` replaces dead connections
+18. Supabase's second door: the Data API
 
 ---
 
@@ -51,7 +60,7 @@ An **ORM** (object-relational mapper) connects classes to database tables. You w
 class MedicalSupply(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str
-    sku: str = Field(unique=True)
+    sku: str = Field(unique=True, index=True)
     category: str
     unit: str
     country: str
@@ -63,7 +72,7 @@ class SupplyDelivery(SQLModel, table=True):
     quantity: int
     vendor_name: str
     clinic_id: int
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
     user_uuid: str
 ```
 
@@ -76,7 +85,7 @@ erDiagram
     MedicalSupply {
         int id PK
         string name
-        string sku
+        string sku UK
         string category
         string unit
         string country
@@ -103,6 +112,8 @@ erDiagram
 
 One supply has many deliveries and many consumptions: two **one-to-many** relationships.
 
+**Reading the diagram:** PK is the primary key, FK a foreign key, UK a unique key. The two short lines (`||`) mean "exactly one". The circle with the crow's foot (`o{`) means "zero or many".
+
 - **`table=True`** makes a real table. Without it, the class is only a data model.
 - **`foreign_key="medicalsupply.id"`** uses the **table** name, which is the class name in lowercase.
 - **`id` is `None` until it's saved,** because the database chooses the number. In my test it was `None` before `commit()` and `1` after.
@@ -124,7 +135,72 @@ It maps classes to tables, so I write Python instead of most SQL, with types and
 
 ---
 
-### 2. Engine, connection and session
+### 2. SQLAlchemy, SQLModel and Pydantic: who does what?
+
+**SQLAlchemy** is the library that talks to relational databases, such as PostgreSQL, MySQL or SQLite. It writes the SQL, turns rows into objects, and manages connections and transactions. **SQLModel** is a thin layer on top of it:
+
+```mermaid
+flowchart TD
+    A["SQLModel"] --> B["SQLAlchemy"]
+    A --> C["Pydantic"]
+    B --> D["Database interaction and ORM"]
+    C --> E["Data validation and serialization"]
+```
+
+`from sqlmodel import Session, create_engine` looks like SQLModel, but the work is done by SQLAlchemy. That's why errors and most documentation pages say "sqlalchemy".
+
+**The whole way of a request:**
+
+```mermaid
+flowchart TD
+    A["Frontend — Next.js"] -->|HTTP Request| B["FastAPI Router"]
+    B --> C["Inventory Service"]
+    C --> D["SQLModel Session and Models"]
+    D --> E["SQLAlchemy ORM and Engine"]
+    E --> F["psycopg2 Driver"]
+    F --> G[("Supabase PostgreSQL")]
+```
+
+(The router and the service are planned.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
+
+**The four operations with a session:**
+
+| Operation | Python | SQL |
+|---|---|---|
+| Create | `session.add(supply)` | `INSERT` |
+| Read | `session.get(MedicalSupply, 1)` | `SELECT` |
+| Update | `supply.name = "New Mask"` | `UPDATE` |
+| Delete | `session.delete(supply)` | `DELETE` |
+
+**There is no `update()` call.** The session watches the objects that it loaded and notices the change. This is called **change tracking**. I changed only the name and logged the SQL: nothing was sent until `commit()`, and then only the changed column:
+
+```sql
+UPDATE medicalsupply SET name=... WHERE medicalsupply.id = ...
+```
+
+**`commit()` isn't the only moment that sends changes.** A query also sends the waiting ones first, so that it sees them. This is called **autoflush**. They're still not saved for good.
+
+| JavaScript / TypeScript | Python |
+|---|---|
+| Next.js API routes, Express | FastAPI |
+| Zod | Pydantic |
+| Prisma, TypeORM | SQLAlchemy ORM |
+| Prisma together with Zod | Roughly SQLModel |
+| `pg` (node-postgres) | psycopg2 |
+
+TypeORM is similar too, but there you call `save()`. In Mongoose, you change the document and call `doc.save()`.
+
+**Interview Q:** *What's the difference between SQLAlchemy and SQLModel?*
+
+SQLAlchemy is the ORM: it makes the SQL and manages connections and transactions. SQLModel sits on top and adds Pydantic, so one class syntax works for tables and for API data. When I use SQLModel, SQLAlchemy still does the database work.
+
+**Interview Q:** *How do you update a row with SQLAlchemy?*
+
+I load the object, change its attribute and commit. The session tracks the change and sends an `UPDATE` with only the changed columns.
+
+---
+
+### 3. Engine, connection and session
 
 | | What it is | How many |
 |---|---|---|
@@ -181,7 +257,7 @@ The engine holds the connection pool, so all requests should share it. A session
 
 ---
 
-### 3. `select` builds, `exec` runs, `all` collects
+### 4. `select` builds, `exec` runs, `all` collects
 
 ```python
 statement = select(MedicalSupply)        # 1. builds the query, nothing is sent
@@ -231,7 +307,265 @@ Not by itself. `select` only describes the query, so I can add filters or a limi
 
 ---
 
-### 4. `create_all` only creates missing tables
+## Columns, keys and rules
+
+### 5. `None` in Python, `NULL` in the database: where does the id come from?
+
+```python
+id: int | None = Field(default=None, primary_key=True)
+```
+
+A **primary key** identifies each row. It must be unique and can't be `NULL`. So why does the code allow `None`? Because these are two different places:
+
+| | `None` | `NULL` |
+|---|---|---|
+| Where | A Python object in memory | A row in the database |
+| Meaning here | "No id **yet**" | "No value" |
+| Allowed for the id | Yes, before saving | Never |
+
+```mermaid
+flowchart TD
+    A["Create MedicalSupply object<br/>id = None"] --> B["session.add(supply)<br/>id = None"]
+    B --> C["session.commit()"]
+    C --> D["SQLAlchemy executes INSERT<br/>without specifying id"]
+    D --> E["PostgreSQL generates id = 1"]
+    E --> F["PostgreSQL stores the record<br/>and returns id = 1"]
+    F --> G["session.refresh(supply)"]
+    G --> H["Python object<br/>id = 1"]
+```
+
+SQLAlchemy leaves the id out of the `INSERT` and asks for the new one:
+
+```sql
+INSERT INTO medicalsupply (name, sku, category, unit, country)
+VALUES (...) RETURNING medicalsupply.id
+```
+
+**`refresh` is not what brings the id.** The diagram can look that way. The id comes back with the `INSERT`: after `flush()` alone, it was already there. After `commit()`, I could also read it without `refresh`, but SQLAlchemy then ran one more `SELECT` by itself, because a commit marks the object as outdated. `refresh` makes this reload visible in the code.
+
+**Several objects with `id=None` are fine.** They're only Python objects. I saved three together, and they got the ids 3, 4 and 5.
+
+**What PostgreSQL does with the id:**
+
+| `INSERT` | Result |
+|---|---|
+| Without `id` | The database makes one |
+| `id = DEFAULT` | The database makes one |
+| `id = NULL` | `null value in column "id" ... violates not-null constraint` |
+| An id that exists | `duplicate key value violates unique constraint` |
+
+**The numbers come from a counter** (a **sequence**; the column type is `SERIAL`). Two surprises:
+
+- **Gaps are normal.** I saved a supply and cancelled it. The next one got id 2, not 1, because the counter doesn't go back. Never use the id to count rows.
+- **Don't write ids by hand,** for example in a seed script. I inserted id 7 myself. The next normal insert also got 7 and failed, because the counter didn't know about it.
+
+**Why not `id: int`?** Then the type would promise a number that a new object doesn't have.
+
+**TypeScript comparison:** `id: number | null` for a new object, or two types: one for creating without `id`, and one for reading with it. The API schemas do the second.
+
+**Interview Q:** *A primary key can't be null. Why is `id` typed as `int | None`?*
+
+`None` describes the Python object before it's saved. SQLAlchemy leaves the id out of the `INSERT`, PostgreSQL makes one and returns it. A stored row always has an id.
+
+**Interview Q:** *Your ids go 1, 2, 5. Was data deleted?*
+
+Not necessarily. The counter also moves when an insert is cancelled or fails. Ids are unique, but not without gaps.
+
+---
+
+### 6. `unique=True` and `index=True`: does `sku` need both?
+
+```python
+sku: str = Field(unique=True, index=True)
+```
+
+A **SKU** (stock keeping unit) is the product code that people use, such as `HCR-PPE-001`.
+
+| | `id` | `sku` |
+|---|---|---|
+| Made by | The database | The company's rules |
+| Used for | Relationships between tables | People, search, labels |
+| Can it change? | No | Perhaps, if the company changes its codes |
+| Name in database design | **Surrogate key** | **Natural key** |
+
+Deliveries point to the `id`. So a changed SKU is changed in one row, not in every delivery.
+
+**What the two options do:**
+
+- **`unique=True`** is a **rule**: no two rows with the same value.
+- **`index=True`** is for **speed**: a sorted structure, like the index at the back of a book, so the database doesn't read every row.
+
+**`unique=True` alone is enough for speed too.** PostgreSQL checks uniqueness with an index, so it always creates one. I looked at what is really created:
+
+| Written | Created in PostgreSQL |
+|---|---|
+| `unique=True` | A unique constraint, with its own index |
+| `unique=True, index=True` | **One** unique index: `CREATE UNIQUE INDEX ix_medicalsupply_sku` |
+| `index=True` | A normal index, duplicates allowed |
+
+So `index=True` is not needed here, but it does no harm: there's no second index.
+
+**What is indexed automatically?**
+
+| Column | Index |
+|---|---|
+| Primary key | Yes |
+| Unique column | Yes |
+| **Foreign key** | **No** in PostgreSQL |
+
+That's why `supply_id` has `index=True`: every stock calculation searches by it. I measured it on my laptop:
+
+| Query | With index | Without index |
+|---|---|---|
+| One SKU in 300,000 supplies | 0.003 ms | 5 ms |
+| Sum for one supply in 500,000 deliveries | 0.03 ms | 6 ms |
+
+**`EXPLAIN ANALYZE`** before a query shows how it runs. `Index Scan` uses the index. `Seq Scan` reads the whole table, which is normal for a small one.
+
+**The price of an index:** more storage, and each write must update it too. So index the columns you search, join or sort by, not all of them.
+
+**Interview Q:** *A column is unique. Do you also need an index on it?*
+
+No. PostgreSQL creates a unique index to check the rule, and searches use it as well. With `unique=True, index=True`, SQLAlchemy makes a single unique index.
+
+**Interview Q:** *Does PostgreSQL index foreign keys automatically?*
+
+No, only primary keys and unique columns. I add the index to a foreign key myself when I search or join by it.
+
+**Interview Q:** *Why have an `id` if the SKU is already unique?*
+
+The SKU belongs to the business and can change. The `id` has no meaning, so it never needs to change, and other tables can safely point to it.
+
+---
+
+### 7. A foreign key is a reference that the database checks
+
+A **foreign key** is a column that points to a primary key or a unique column of a table **in the same database**. PostgreSQL then guarantees that the row it points to exists. This guarantee is called **referential integrity**.
+
+```mermaid
+flowchart TD
+    A["MedicalSupply<br/>id = 1<br/>Surgical Gloves"] --> D1["Delivery 1<br/>supply_id = 1<br/>100 boxes"]
+    A --> D2["Delivery 2<br/>supply_id = 1<br/>50 boxes"]
+    B["MedicalSupply<br/>id = 2<br/>Face Masks"] --> D3["Delivery 3<br/>supply_id = 2<br/>200 boxes"]
+```
+
+**It works in both directions.** A delivery for a supply that doesn't exist is refused. Deleting a supply that still has deliveries is refused too:
+
+```text
+update or delete on table "medicalsupply" violates foreign key constraint
+```
+
+This protects the history. (With `ON DELETE CASCADE`, the deliveries would be deleted too, which is wrong for an inventory.)
+
+**`user_uuid` is a reference, but not a foreign key:**
+
+```mermaid
+flowchart TD
+    A["Authenticated User"] --> B["TinyDB User<br/>id = abc-123"]
+    A --> C["Supabase Delivery<br/>user_uuid = abc-123"]
+    B -.->|Same identifier| C
+```
+
+| | `supply_id` | `user_uuid` |
+|---|---|---|
+| Points to another record | Yes | Yes |
+| Same database | Yes | No: the users are in TinyDB |
+| Foreign key | Yes | Not possible |
+| Who checks it | PostgreSQL | The application, through the login |
+
+If I wrote `Field(foreign_key="users.id")`, the class would still load. The error comes at `create_all`:
+
+```text
+NoReferencedTableError: ... could not find table 'users'
+```
+
+**What the application can't guarantee:** if a user is later deleted from TinyDB, their `user_uuid` stays in the deliveries and points to nobody. For an audit trail, it's better to deactivate a user than to delete them.
+
+**A foreign key can point to its own table.** General example: `manager_id` in an employees table points to the `id` of another employee. This is a **self-referencing** foreign key.
+
+**MongoDB comparison:** `ref: 'User'` in Mongoose is only a reference. It helps `populate()`, but MongoDB doesn't check that the user exists.
+
+**Interview Q:** *Is every reference a foreign key?*
+
+No. A reference only stores the id of another record. A foreign key is a rule in the database that checks it. Between two databases only a reference is possible, so the application must keep it correct.
+
+**Interview Q:** *What happens when you delete a row that others point to?*
+
+By default, PostgreSQL refuses. I can choose something else with `ON DELETE`: `CASCADE` deletes the others too, and `SET NULL` empties their reference.
+
+---
+
+### 8. `created_at`: a time needs its time zone
+
+```python
+created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
+```
+
+Two names that look the same: **`datetime`** is Python's type for the value. **`DateTime`** is SQLAlchemy's type for the column. `sa_type` ("SQLAlchemy type") chooses the column type yourself, instead of the automatic one.
+
+`DateTime(timezone=True)` becomes **`TIMESTAMP WITH TIME ZONE`** in PostgreSQL, also called `TIMESTAMPTZ`.
+
+**What goes wrong without it?** I saved the same moment, 18:30 UTC, twice: once from a connection set to UTC, once from one set to Berlin.
+
+| Column type | Saved from UTC | Saved from Berlin | Same moment? |
+|---|---|---|---|
+| `TIMESTAMP` | `18:30` | `19:30` | **Lost**: nobody knows which zone |
+| `TIMESTAMPTZ` | `18:30+00` | `18:30+00` | Yes |
+
+**The name is misleading.** `TIMESTAMPTZ` doesn't store a time zone. It stores the moment in UTC and shows it in the zone of the connection: the same row read from Berlin is `19:30+01`.
+
+This matters here because the clinics are in two countries, the US and the UK.
+
+**The rule:** store UTC, send UTC to the client, and convert to local time only on the screen.
+
+**JavaScript comparison:** a `Date` is also one moment in UTC. `toISOString()` sends it, and `toLocaleString()` shows it in the user's zone.
+
+**Interview Q:** *`TIMESTAMP` or `TIMESTAMPTZ`?*
+
+`TIMESTAMPTZ` for things that happened, such as `created_at`. It keeps the exact moment, whatever the time zone of the server or connection. `TIMESTAMP` only keeps a clock time without saying where.
+
+---
+
+### 9. `CHECK`: the database refuses bad values too
+
+`quantity: int` also accepts −5. The table model doesn't validate, so I could save a delivery with quantity −5 for clinic 99, with **no error**. The API schema will stop this. But a seed script, a second app or someone in the Supabase dashboard doesn't go through the API.
+
+A **`CHECK` constraint** puts the rule into the table. General example, not in the project:
+
+```python
+from sqlalchemy import CheckConstraint
+
+
+class SupplyDelivery(SQLModel, table=True):
+    __table_args__ = (CheckConstraint("quantity > 0", name="quantity_positive"),)
+    ...
+```
+
+```text
+CheckViolation: new row for relation "..." violates check constraint "quantity_positive"
+```
+
+| Rule | API schema | Database |
+|---|---|---|
+| Quantity above 0 | `Field(gt=0)`: a clear 422 | `CHECK` |
+| Field is required | A field without a default | `NOT NULL` |
+| SKU only once | A check and a 409 | `UNIQUE` |
+| Supply exists | A check and a 404 | Foreign key |
+| Enough stock | A check and a 400 | Not with a simple `CHECK`: it sees one row, not the sum |
+
+`name: str` in a table model already creates `NOT NULL`. `str | None` allows `NULL`.
+
+**Both layers have a job.** The API gives a helpful message. The database protects the data from every other way in.
+
+**Remember:** `create_all` doesn't add a new `CHECK` to a table that already exists.
+
+**Interview Q:** *You validate in the API. Why also in the database?*
+
+The API isn't the only way to the data: there are scripts, other services and manual changes, and code has bugs. Constraints always apply. The API validation is for good error messages, and the database is the last protection.
+
+---
+
+### 10. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # when the app starts
@@ -260,7 +594,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 5. Calculate the stock, don't store it
+### 11. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -294,6 +628,8 @@ This works like a bank account: the bank keeps every payment, and the balance is
 
 **When it gets slow:** an index on `supply_id` helps first. Later, save a total from time to time (a **snapshot**) and add only the newer rows. The history stays the source of truth.
 
+**For the whole company, not per clinic.** `get_stock` filters only by supply. So clinic 2 can consume what was delivered to clinic 1. The stock of one clinic needs a second filter, on `clinic_id`, in both sums. The project leaves this out on purpose.
+
 **A quantity must be greater than 0.** A delivery of −5 would quietly remove stock and skip the "enough stock?" check.
 
 **React comparison:** the same rule as derived state. Don't keep `total` in `useState` when it can be calculated from `items`.
@@ -304,7 +640,7 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 6. Two traps with `SUM`: no rows, and joined rows
+### 12. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -375,7 +711,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 7. The N+1 query problem
+### 13. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -433,7 +769,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 8. Two people take the last units: a transaction isn't enough
+### 14. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -504,7 +840,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 9. What is Supabase, and who does what?
+### 15. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -562,7 +898,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 10. The connection string, the driver and the pooler
+### 16. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -618,7 +954,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 11. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 17. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -665,7 +1001,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. To know 
 
 ---
 
-### 12. Supabase's second door: the Data API
+### 18. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 

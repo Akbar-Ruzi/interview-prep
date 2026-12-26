@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -12,8 +12,9 @@
 3. The whole life of a request, from React to Supabase and back
 4. Two dependencies in one route, and passing the session on
 5. Table model or schema: `table=True` doesn't validate
-6. `POST /inventory/orders/outbound`: check everything, then save
-7. One list from two tables
+6. `POST /inventory/orders/inbound`: three inputs become one row
+7. `POST /inventory/orders/outbound`: check everything, then save
+8. One list from two tables
 
 ---
 
@@ -64,7 +65,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine and `get_db` were written. The inventory models, routes and service were not.
+On December 26, 2026, the login, the engine, `get_db` and the three tables were written. The inventory schemas, routes and service were not.
 
 **Four things to remember:**
 
@@ -270,9 +271,11 @@ MedicalSupply(name=123, country="Mars")      # no error!
 
 `name` is a number, `country` is wrong, and three required fields are missing. The error appears only at `commit()`, from the database: `NotNullViolation: null value in column "sku"`. And with all fields filled in, a supply from `"Mars"` was **saved**: for the database, it's just text.
 
+Only the normal way of creating an object skips it. `MedicalSupply.model_validate({"name": 123})` did raise a `ValidationError`. But it's easy to forget, so don't rely on it.
+
 So the project has two kinds of classes:
 
-| | Table model (`models.py`) | Schema (`schemas.py`) |
+| | Table model (`inventory_models.py`) | Schema (`inventory_schemas.py`) |
 |---|---|---|
 | Example | `SupplyConsumption` | `SupplyConsumptionCreate`, `SupplyConsumptionRead` |
 | Describes | How data is stored | What the API accepts and returns |
@@ -314,7 +317,89 @@ Table models don't validate when they're created, and the table and the API need
 
 ---
 
-### 6. `POST /inventory/orders/outbound`: check everything, then save
+### 6. `POST /inventory/orders/inbound`: three inputs become one row
+
+Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
+
+```python
+# inventory_service.py (planned, simplified: the check that the supply exists is left out)
+def create_delivery(session: Session, data: SupplyDeliveryCreate, user: User) -> SupplyDelivery:
+    delivery = SupplyDelivery(**data.model_dump(), user_uuid=user.id)
+    session.add(delivery)
+    session.commit()
+    session.refresh(delivery)
+    return delivery
+```
+
+```mermaid
+flowchart TD
+    A["Frontend POST request"] --> B["FastAPI Router"]
+    B --> C1["Request Schema"] --> D1["Validated data"]
+    B --> C2["Depends get_current_user"] --> D2["Authenticated user"]
+    B --> C3["Depends get_db"] --> D3["Database Session"]
+    D1 --> E["Inventory Service"]
+    D2 --> E
+    D3 --> E
+    E --> F["Create SupplyDelivery object"]
+    F --> G["session.add"]
+    G --> H["session.commit"]
+    H --> I[("Supabase PostgreSQL")]
+    I --> J["session.refresh"]
+    J --> K["Return delivery"]
+    K --> L["JSON response"]
+    L --> M["Close session"]
+```
+
+**The three branches don't run at the same time.** I logged the order: first the dependencies, one after the other, and then the body is checked.
+
+| Request | Answer | What ran |
+|---|---|---|
+| No token, wrong body | 401 | Only the user check |
+| Valid token, wrong body | 422 | User check, session opened, route **not** run |
+| Valid token, correct body | Success | Everything |
+
+So a stranger gets a 401 and learns nothing about which fields the API expects.
+
+**Where does `user_uuid` come from?** From the token to the row:
+
+```mermaid
+flowchart TD
+    A["Frontend sends JWT"] --> B["get_current_user"]
+    B --> C["decode_access_token"]
+    C --> D["Extract user ID from sub"]
+    D --> E["get_user_by_id"]
+    E --> F["database.find_user_by_id"]
+    F --> G[("TinyDB")]
+    G --> H["Authenticated User object"]
+    H --> I["user.id"]
+    I --> J["SupplyDelivery.user_uuid"]
+    J --> K[("Supabase")]
+```
+
+This path is the only link between the two databases.
+
+**Each file answers one question:**
+
+| File | Question |
+|---|---|
+| `main.py` | Where does the app start? |
+| `database.py` | How do we connect? |
+| `inventory_models.py` | How is the data stored? |
+| `inventory_schemas.py` (planned) | What does the API accept and return? |
+| `inventory_service.py` (planned) | Which business rules apply? |
+| `routers/inventory.py` (planned) | Which URLs can the client use? |
+
+**Interview Q:** *A request has no token and an invalid body. Is the answer 401 or 422?*
+
+401. FastAPI runs the dependencies first, so the login check fails before the body is validated. That's also safer, because a stranger doesn't learn the shape of the data.
+
+**Interview Q:** *Walk me through a POST request in your API.*
+
+FastAPI checks the token and loads the user, opens a session and validates the body. The route passes all three to the service, which builds the table object with the user's id, adds it and commits. PostgreSQL makes the id. The route returns the row as JSON, and the session is closed.
+
+---
+
+### 7. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -381,7 +466,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 7. One list from two tables
+### 8. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 
