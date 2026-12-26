@@ -3,15 +3,17 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> The project is still a plan, so its code isn't written yet. The snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The inventory routes, schemas and service aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
 1. The big picture: one page to review before an interview
 2. `get_db` with `yield`: one session per request
-3. Table model or schema: `table=True` doesn't validate
-4. `POST /inventory/orders/outbound`: check everything, then save
-5. One list from two tables
+3. The whole life of a request, from React to Supabase and back
+4. Two dependencies in one route, and passing the session on
+5. Table model or schema: `table=True` doesn't validate
+6. `POST /inventory/orders/outbound`: check everything, then save
+7. One list from two tables
 
 ---
 
@@ -62,7 +64,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 25, 2026, the login was ready, and none of the inventory code was written.
+On December 26, 2026, the login, the engine and `get_db` were written. The inventory models, routes and service were not.
 
 **Four things to remember:**
 
@@ -82,9 +84,10 @@ On December 25, 2026, the login was ready, and none of the inventory code was wr
 ### 2. `get_db` with `yield`: one session per request
 
 ```python
-def get_db():
-    with Session(engine) as db:
-        yield db
+def get_db() -> Iterator[Session]:
+    """Give one request its own database session, and close it when the request ends."""
+    with Session(engine) as session:
+        yield session
 
 
 Db = Annotated[Session, Depends(get_db)]
@@ -115,11 +118,149 @@ flowchart TD
 
 **Interview Q:** *Why does `get_db` use `yield` instead of `return`?*
 
-The code after `yield` runs when the route is finished, so the session is always closed, even after an error. With `return`, nobody would close it, and the connection pool would run empty.
+The code after `yield` runs when the route is finished, so the session is always closed, even after an error. With `return` inside `with`, the session is closed before the route even gets it. SQLAlchemy silently opens it again, and then no code closes it, so the connection pool can run empty.
 
 ---
 
-### 3. Table model or schema: `table=True` doesn't validate
+### 3. The whole life of a request, from React to Supabase and back
+
+```python
+@router.get("/inventory")                # simplified; the real route is /inventory/products
+def get_inventory(session: Session = Depends(get_db)):
+    return session.exec(select(Product)).all()
+```
+
+```mermaid
+sequenceDiagram
+    participant R as React
+    participant F as FastAPI
+    participant G as get_db()
+    participant I as Inventory endpoint
+    participant S as Supabase
+    R->>F: GET /inventory
+    F->>G: Resolve Depends(get_db)
+    G->>G: Create Session(engine)
+    G-->>F: yield session
+    F->>I: Inject session
+    I->>S: Execute SQL query
+    S-->>I: Return records
+    I-->>F: Return inventory data
+    F-->>R: JSON response
+    F->>G: Resume generator for cleanup
+    G->>G: Close session
+```
+
+**You never call `get_db()` yourself.** `Depends(get_db)` gets the function without brackets. FastAPI calls it, runs it until `yield`, passes the session in, and continues it at the end.
+
+**The response is sent first, and the session closes after it.** I logged the order with the project's FastAPI 0.165:
+
+| | Order |
+|---|---|
+| Success | open → route → **response** → close |
+| `HTTPException` in the route | open → route → close → **response** |
+
+After an error, the cleanup comes first, so the diagram shows only the successful case.
+
+**This order changed between versions.** FastAPI 0.115 and 0.117 closed first and then sent the response. Since 0.118, the response goes first again. So don't put `commit()` after `yield`: the client could get a "saved" answer before the save has failed.
+
+**Missing in the diagram: the token.** All inventory routes need a login. A `fetch` without the `Authorization` header gets a 401:
+
+```ts
+const response = await fetch("/inventory/products", {
+  headers: { Authorization: `Bearer ${token}` },
+});
+```
+
+**Express comparison:** a middleware that sets `req.db` and closes it on `res.on("finish")`. In FastAPI, setup and cleanup are in one function, and only the routes that ask for it get a session.
+
+**Interview Q:** *What happens between a request and its response when a route uses `Depends(get_db)`?*
+
+FastAPI runs `get_db` until `yield` and passes the session to the route. The route runs its queries and returns data, and FastAPI sends it as JSON. Then it continues `get_db`, which closes the session and gives the connection back to the pool.
+
+**Interview Q:** *Why not commit in `get_db`, after `yield`?*
+
+In current FastAPI versions, that code runs after the response is sent. If the commit fails there, the client already has a success answer. I commit in the route or service, before returning.
+
+---
+
+### 4. Two dependencies in one route, and passing the session on
+
+An inventory route needs to know **who** is asking and needs a **session**. These are two separate dependencies, one for each database:
+
+```python
+@router.get("/products")
+def get_inventory(user: CurrentUser, session: Db):
+    return inventory_service.list_products(session)
+```
+
+```mermaid
+flowchart TD
+    A["GET /inventory"] --> B["FastAPI"]
+    B --> C["Depends(get_current_user)"]
+    C --> D["Validate JWT"]
+    D --> E["Find user in TinyDB"]
+    E --> U["User object"]
+    B --> G["Depends(get_db)"]
+    G --> H["Create database session"]
+    H --> S["Session object"]
+    U --> I["get_inventory(user, session)"]
+    S --> I
+    I --> J["inventory_service.py"]
+    J --> K[("Supabase")]
+```
+
+**They run one after the other,** in the order of the parameters, not at the same time as the two arrows suggest. I tested a request with a bad login:
+
+| Parameter order | What ran before the 401 |
+|---|---|
+| `user` first | Only the user check |
+| `session` first | The session was opened, then the user check, then the session was closed |
+
+Both are safe, and an unused session never takes a connection. But "user first" does no useless work.
+
+**The service gets the session as a normal argument:**
+
+```python
+# inventory_service.py (planned)
+def list_products(session: Session) -> list[MedicalSupply]:
+    return session.exec(select(MedicalSupply)).all()
+```
+
+`Depends` only works in functions that FastAPI calls: routes and other dependencies. In a service, `session = Depends(get_db)` would be a plain `Depends` object, not a session. Passing the session also means that several service functions can share **one transaction**, and a test can pass its own session.
+
+**Which file talks to which database:**
+
+```mermaid
+flowchart TD
+    M["main.py"] --> RA["routers/auth.py"]
+    M --> RU["routers/users.py"]
+    M --> RI["routers/inventory.py"]
+    RA --> US["user_service.py"]
+    RU --> US
+    RI --> IS["inventory_service.py"]
+    US --> DB["database.py"]
+    IS --> DB
+    DB --> T[("TinyDB")]
+    DB --> E["SQLModel Engine"]
+    T --> TU["Users"]
+    T --> TS["Suppliers"]
+    E --> P[("Supabase PostgreSQL")]
+    P --> INV["Inventory"]
+```
+
+The two inventory files are planned. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
+
+**Interview Q:** *Why pass the session to the service instead of opening one there?*
+
+The route's request owns the session, so everything in that request shares one transaction: all saved or nothing. The service also stays free of FastAPI, and a test can pass a session of a temporary database.
+
+**Interview Q:** *Can you use `Depends` inside a service function?*
+
+No, not if I call the function myself. FastAPI only fills in `Depends` for routes and dependencies. In a normal call, the parameter would be the `Depends` object itself. So the route gets the session and passes it on.
+
+---
+
+### 5. Table model or schema: `table=True` doesn't validate
 
 SQLModel classes look like Pydantic models, so it's tempting to use one class for everything. But a class with `table=True` **skips validation** when you create an object:
 
@@ -173,7 +314,7 @@ Table models don't validate when they're created, and the table and the API need
 
 ---
 
-### 4. `POST /inventory/orders/outbound`: check everything, then save
+### 6. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -240,7 +381,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 5. One list from two tables
+### 7. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 

@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The project is still a plan, so its code isn't written yet. The snippets follow the plan's models. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/database.py`. The models and queries aren't yet: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -11,22 +11,25 @@
 
 1. What is an ORM? One class, one table
 2. Engine, connection and session
-3. `create_all` only creates missing tables
+3. `select` builds, `exec` runs, `all` collects
+4. `create_all` only creates missing tables
 
 **Calculating stock**
 
-4. Calculate the stock, don't store it
-5. Two traps with `SUM`: no rows, and joined rows
-6. The N+1 query problem
+5. Calculate the stock, don't store it
+6. Two traps with `SUM`: no rows, and joined rows
+7. The N+1 query problem
 
 **Several users at once**
 
-7. Two people take the last units: a transaction isn't enough
+8. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-8. The connection string, the driver and the pooler
-9. Supabase's second door: the Data API
+9. What is Supabase, and who does what?
+10. The connection string, the driver and the pooler
+11. The engine connects late, and `pool_pre_ping` replaces dead connections
+12. Supabase's second door: the Data API
 
 ---
 
@@ -130,7 +133,7 @@ It maps classes to tables, so I write Python instead of most SQL, with types and
 | **Session** | A workspace for one piece of work: it tracks objects and runs one transaction at a time | One per request |
 
 ```python
-engine = create_engine(DATABASE_URL)      # once, when the app starts
+engine = create_engine(_database_url(), pool_pre_ping=True)   # once, when the app starts
 
 with Session(engine) as db:               # one session
     supply = MedicalSupply(name="Nitrile gloves", sku="HCR-PPE-001", ...)
@@ -149,6 +152,23 @@ with Session(engine) as db:               # one session
 
 **Forgetting `commit()` gives no error.** In my test, a route added a delivery of 1000 and called only `flush()`. Inside the route, the stock was right. In the next request, the delivery was gone, because closing the session cancels what wasn't committed.
 
+**One engine, multiple sessions.** Each request has its own session. They all share the engine and its pool:
+
+```mermaid
+flowchart TD
+    A["FastAPI Application"]
+    A --> R1["Request 1"] --> S1["Session 1"]
+    A --> R2["Request 2"] --> S2["Session 2"]
+    A --> R3["Request 3"] --> S3["Session 3"]
+    S1 --> E["Shared Engine"]
+    S2 --> E
+    S3 --> E
+    E --> P["Connection Pool"]
+    P --> D[("Supabase PostgreSQL")]
+```
+
+**A session is not a connection.** It borrows one from the pool for its first query and gives it back after `commit()` or when it closes. I counted the borrowed connections: 0 after opening the session, 1 after the first query, 0 after `commit()`.
+
 **Why a pool?** Opening a connection is slow. I ran 20 small queries: about 1.4 ms with a pool and 28 ms with a new connection each time. That was on my own laptop. Over a network the difference is much larger. By default, SQLAlchemy keeps 5 connections and can open 10 more.
 
 **Interview Q:** *Why one engine but many sessions?*
@@ -161,7 +181,57 @@ The engine holds the connection pool, so all requests should share it. A session
 
 ---
 
-### 3. `create_all` only creates missing tables
+### 3. `select` builds, `exec` runs, `all` collects
+
+```python
+statement = select(MedicalSupply)        # 1. builds the query, nothing is sent
+result = session.exec(statement)         # 2. sends the SQL to PostgreSQL
+supplies = result.all()                  # 3. collects the rows as a list of objects
+```
+
+I counted the queries: 0 after `select`, 1 after `exec`. Printing the statement shows its SQL:
+
+```text
+SELECT medicalsupply.id, medicalsupply.name, medicalsupply.sku FROM medicalsupply
+```
+
+(My test model had only these three columns.)
+
+What happens inside `session.exec`:
+
+```mermaid
+flowchart TD
+    A["get_inventory()"] --> B["Session<br/>session.exec(select(Product))"]
+    B --> C["Engine<br/>Acquire connection"]
+    C --> D["Supabase<br/>Execute SQL through driver"]
+```
+
+(`Product` is the general name from the explanation. In this project, the model is `MedicalSupply`.)
+
+**How to take the result:**
+
+| Call | Gives | No row | Several rows |
+|---|---|---|---|
+| `.all()` | A list | `[]` | All of them |
+| `.first()` | One object | `None` | The first one |
+| `.one()` | One object | `NoResultFound` error | `MultipleResultsFound` error |
+| `session.get(MedicalSupply, 1)` | The row with this primary key | `None` | Not possible |
+
+**A result can be read only once.** A second `.all()` on the same result gave `[]`.
+
+**Mongoose comparison:** `Product.find()` also only builds a query, and `await` sends it. `.first()` is like `findOne()`, and `session.get()` is like `findById()`.
+
+**Interview Q:** *When does `select(MedicalSupply)` reach the database?*
+
+Not by itself. `select` only describes the query, so I can add filters or a limit first. `session.exec()` sends it, and `.all()` turns the rows into a list of objects.
+
+**Interview Q:** *`.first()` or `.one()`?*
+
+`.first()` when the row may be missing, for example to return a 404. `.one()` when there must be exactly one row, such as a sum, because any other number is a bug and should raise an error.
+
+---
+
+### 4. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # when the app starts
@@ -190,7 +260,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 4. Calculate the stock, don't store it
+### 5. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -234,7 +304,7 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 5. Two traps with `SUM`: no rows, and joined rows
+### 6. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -305,7 +375,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 6. The N+1 query problem
+### 7. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -363,7 +433,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 7. Two people take the last units: a transaction isn't enough
+### 8. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -434,7 +504,65 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 8. The connection string, the driver and the pooler
+### 9. What is Supabase, and who does what?
+
+**Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
+
+| Feature | What it gives | Used here? |
+|---|---|---|
+| PostgreSQL | A real, managed database | **Yes** |
+| Authentication | Sign-up, login, tokens | No: my own JWT login |
+| Storage | Files, such as images | No |
+| Realtime | Messages when data changes | No |
+| Automatic APIs | REST endpoints for the tables | No: FastAPI is the API |
+| Dashboard | See tables and run SQL in the browser | Yes, to check the data |
+
+**Managed** means that Supabase runs the server. The tables, queries and rules are still my job.
+
+```mermaid
+flowchart TD
+    A["FastAPI"] --> B["SQLModel"] --> C["SQLAlchemy"] --> D["psycopg2 Driver"]
+    D --> P
+    subgraph cloud["Supabase Cloud"]
+        P[("PostgreSQL")]
+    end
+```
+
+| Layer | Its job |
+|---|---|
+| FastAPI | Receives the request and sends the answer |
+| SQLModel | Describes the tables as Python classes |
+| SQLAlchemy | Writes the SQL and manages connections |
+| psycopg2 | Sends the SQL over the network |
+| PostgreSQL | Runs the SQL and stores the data |
+| Supabase | Hosts PostgreSQL |
+
+**Compared with my Next.js and MongoDB projects** (StackMeet):
+
+| StackMeet | This project |
+|---|---|
+| Next.js API routes | FastAPI |
+| Mongoose (ODM, for documents) | SQLModel (ORM, for tables) |
+| MongoDB Node.js driver | psycopg2 |
+| MongoDB | PostgreSQL |
+| MongoDB Atlas | Supabase |
+| `MONGODB_URI` | `DATABASE_URL` |
+
+So Supabase is not a kind of database, just as Atlas isn't one. Both **host** a database.
+
+**No lock-in for the database part.** The code only knows a PostgreSQL address. Neon, AWS RDS, Google Cloud SQL, Docker or a local PostgreSQL would also work with another `DATABASE_URL`. That's less true for a project that also uses Supabase's login or storage.
+
+**Interview Q:** *Is Supabase a database?*
+
+No, it's a platform that hosts a PostgreSQL database and adds services such as login, storage and automatic APIs. In this project I use only the database, and FastAPI talks to it like to any other PostgreSQL.
+
+**Interview Q:** *Why Supabase and not your own PostgreSQL server?*
+
+Supabase runs the server and gives me a dashboard, so I can work on the API. The price is less control, a network trip for each query, and the limits of the plan. Because it's standard PostgreSQL, I can move later.
+
+---
+
+### 10. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -446,13 +574,26 @@ It contains the password, so it's in `.env` as `DATABASE_URL` and never in Git.
 
 **The driver** is the package that really talks to PostgreSQL. SQLAlchemy only writes the SQL.
 
-**Gotcha: name the driver.** Supabase gives an address that starts with `postgresql://`. Since SQLAlchemy 2.1, that means the newer driver, `psycopg`. My plan installs `psycopg2-binary`, so it failed:
+**Gotcha: name the driver.** Supabase gives an address that starts with `postgresql://`. Since SQLAlchemy 2.1, that means the newer driver, `psycopg`. My project installs `psycopg2-binary`, so it failed:
 
 ```text
 ModuleNotFoundError: No module named 'psycopg'
 ```
 
-Two fixes: write `postgresql+psycopg2://`, or install `psycopg[binary]` instead. Older tutorials don't mention this, because `psycopg2` was the default before 2.1.
+Two fixes: write `postgresql+psycopg2://`, or install `psycopg[binary]` instead. The project adds the driver in code, so the address from the dashboard can be pasted as it is:
+
+```python
+def _database_url() -> str:
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set. Add it to .env (see .env.example).")
+    return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+```
+
+- **`1`** means: replace only the first match. An address that already names a driver doesn't match, so it stays as it is.
+- **A missing address stops the app at the start,** with a clear message, not at the first request. The message never shows the address itself, because it contains the password.
+
+Older tutorials don't mention this, because `psycopg2` was the default before 2.1.
 
 **A special character in the password** breaks the address, because `@`, `/` and `#` have a meaning there. Encode them (`@` becomes `%40`).
 
@@ -477,7 +618,54 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 9. Supabase's second door: the Data API
+### 11. The engine connects late, and `pool_pre_ping` replaces dead connections
+
+```python
+# One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
+engine = create_engine(_database_url(), pool_pre_ping=True)
+```
+
+**`create_engine` doesn't connect.** This line runs once, when `database.py` is imported. The first connection opens with the first query (**lazy connecting**). I made an engine with a wrong address: no error. Only `connect()` failed, with an `OperationalError`. So "the app starts" doesn't prove that the database works.
+
+**The problem with a pool: old connections can be dead.** The server may close a connection that wasn't used for a while, or restart. The pool doesn't notice and gives the dead one to the next request.
+
+**`pool_pre_ping=True`** tests a connection each time it leaves the pool:
+
+```mermaid
+flowchart TD
+    A["Request needs a connection"] --> B["Get connection from pool"]
+    B --> C{"Connection alive?"}
+    C -->|Yes| D["Use connection"]
+    C -->|No| E["Create new connection"]
+    E --> D
+    D --> F["Execute database operation"]
+```
+
+I closed the pooled connection from the server side and then ran a query:
+
+| | First query | Second query |
+|---|---|---|
+| Without pre-ping | `OperationalError: server closed the connection unexpectedly` | Works |
+| With `pool_pre_ping=True` | Works | Works |
+
+Without it, one unlucky user gets a 500 error, and trying again works. Such bugs are hard to find.
+
+- **The price** is a very small check before each use.
+- **It doesn't help in the middle of a transaction.** If the connection dies there, the request fails.
+
+**Pre-ping or `NullPool`?** `.env.example` uses Supabase's transaction pooler, and Supabase's guide suggests `NullPool` for it: no pool in the app, because Supabase already has one. This project keeps the default pool with pre-ping. For one long-running server that's reasonable, because connections are reused. For serverless functions, `NullPool` fits better.
+
+**Interview Q:** *The first request after a quiet night fails, and the second works. What do you check?*
+
+Dead connections in the pool. The database closed them while they were unused. `pool_pre_ping=True` tests each connection before use and replaces it if needed.
+
+**Interview Q:** *Your app starts without errors. Is the database reachable?*
+
+Not necessarily. `create_engine` doesn't connect until the first query. To know it at the start, I run `SELECT 1` there or in a health check route.
+
+---
+
+### 12. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 
