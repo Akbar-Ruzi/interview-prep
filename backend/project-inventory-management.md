@@ -111,6 +111,22 @@ flowchart TD
     C --> D["Code after yield: close the session"]
 ```
 
+**"The yielded session"** means the session that `yield` handed over, just as "the returned value" is what `return` gave back.
+
+**Why pause, keep open and continue later?**
+
+| Question | Answer |
+|---|---|
+| Why does `get_db` pause? | If it went on, it would leave the `with` block and close the session too early |
+| Why must the session stay open? | The route and the service still need it for their queries |
+| Why must it continue later? | Somebody has to clean up when the work is done |
+
+Only `get_db` is paused. FastAPI goes on and runs the route.
+
+**Like a library book:** the librarian takes a book from the shelf (`Session(engine)`), gives it to you (`yield session`) and waits. You read it (the route works). Then the librarian puts it back (the session is closed). With `return` inside `with`, you'd get a book that is already back on the shelf.
+
+**What does closing do?** The session gives its connection back to the pool, cancels what wasn't committed, and lets go of its objects. The engine and the other requests aren't affected.
+
 `with` closes the session even when the route raises an error. I logged each request: every `open` was followed by a `close`, also for the 400 and 404 answers.
 
 **What isn't committed is cancelled.** `get_db` doesn't call `commit()`. The route or the service does, when the work is complete. So an error halfway saves nothing.
@@ -302,7 +318,7 @@ sequenceDiagram
     G->>G: Close session
 ```
 
-**You never call `get_db()` yourself.** `Depends(get_db)` gets the function without brackets. FastAPI calls it, runs it until `yield`, passes the session in, and continues it at the end.
+**You never call `get_db()` yourself.** `Depends(get_db)` gets the function without brackets. With brackets, `Depends(get_db())`, the app didn't even start: `TypeError: <generator object get_db ...> is not a callable object`. FastAPI calls the function, runs it until `yield`, passes the session in, and continues it at the end.
 
 **The response is sent first, and the session closes after it.** I logged the order with the project's FastAPI 0.165:
 

@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to thirteenth are about `inventory_service.py`, and the last one is about the `Session` class. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, and the last one is about the `Session` class. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -19,8 +19,9 @@
 10. A discriminated union in Pydantic
 11. `type[SupplyDelivery]`: the class itself, not an object
 12. A dictionary comprehension over two dictionaries
-13. `list`: Python's array, and what `list[MedicalSupply]` means
-14. `Session`, `Session(engine)` and `session`: class, call and object
+13. `|`, `&` and `or`: joining two sets of keys
+14. `list`: Python's array, and what `list[MedicalSupply]` means
+15. `Session`, `Session(engine)` and `session`: class, call and object
 
 ---
 
@@ -616,13 +617,42 @@ for id_ in delivered.keys() | consumed.keys():
 return stock
 ```
 
-With `delivered = {1: 300, 2: 200, 3: 300}` and `consumed = {1: 50, 2: 50}`:
+With `delivered = {1: 150, 2: 200, 3: 300}` and `consumed = {1: 50, 2: 50, 4: 10}`:
 
 | `id_` | `delivered.get(id_, 0)` | `consumed.get(id_, 0)` | Stock |
 |---|---|---|---|
-| 1 | 300 | 50 | 250 |
+| 1 | 150 | 50 | 100 |
 | 2 | 200 | 50 | 150 |
 | 3 | 300 | 0 (missing) | 300 |
+| 4 | 0 (missing) | 10 | −10 |
+
+**Supply 4 has less than nothing.** The function only calculates. It doesn't refuse a wrong consumption. That check belongs in the route for outbound orders, before saving. The negative number is even useful: it shows that something went wrong.
+
+**How to read the line:** start with the `for` part. "For every id in either dictionary, use the id as the key, and delivered minus consumed as the value."
+
+**The whole function, step by step:**
+
+```mermaid
+flowchart TD
+    A["get_stock_by_supply(session)"] --> B["_total_quantity_by_supply"]
+    B --> C["Query SupplyDelivery"]
+    C --> D["delivered = {1:150, 2:200, 3:300}"]
+    D --> E["_total_quantity_by_supply"]
+    E --> F["Query SupplyConsumption"]
+    F --> G["consumed = {1:50, 2:50, 4:10}"]
+    G --> H["Combine dictionary keys"]
+    D --> H
+    H --> I["Unique IDs = {1, 2, 3, 4}"]
+    I --> J{"More IDs?"}
+    J -->|Yes| K["Get delivered quantity or 0"]
+    K --> L["Get consumed quantity or 0"]
+    L --> M["Calculate delivered − consumed"]
+    M --> N["Store result in stock dictionary"]
+    N --> J
+    J -->|No| O["Return stock dictionary"]
+```
+
+The database is only used in the two `Query` steps. Everything after that happens in memory.
 
 **Three details in this line:**
 
@@ -641,7 +671,7 @@ With `delivered = {1: 300, 2: 200, 3: 300}` and `consumed = {1: 50, 2: 50}`:
 | `a.keys() \| b.keys()` | A set with all keys |
 | `a \| b` (two dictionaries) | A merged dictionary; for the same key, `b` wins |
 
-The last one is a trap here: `delivered | consumed` gave `{1: 50, 2: 50, 3: 300}`. It replaces the values and doesn't calculate.
+The last one is a trap here: `delivered | consumed` gave `{1: 50, 2: 50, 3: 300, 4: 10}`. It replaces the values and doesn't calculate.
 
 **The same in TypeScript,** with a `Map`, because the keys of a normal object become strings:
 
@@ -662,7 +692,45 @@ Before the name (`_helper`): internal, please don't use it from outside. Python 
 
 ---
 
-### 13. `list`: Python's array, and what `list[MedicalSupply]` means
+### 13. `|`, `&` and `or`: joining two sets of keys
+
+"Combine both" sounds like "and", so why is it `|` and not `&`? Because the question is asked **for each id**: is it in the first set **or** in the second?
+
+With the ids `{1, 2, 3}` (delivered) and `{1, 2, 4}` (consumed):
+
+| Operator | Name | Which ids? | Result |
+|---|---|---|---|
+| `a \| b` | Union | In at least one | `{1, 2, 3, 4}` |
+| `a & b` | Intersection | In both | `{1, 2}` |
+| `a - b` | Difference | Only in the first | `{3}` |
+| `a ^ b` | Symmetric difference | In exactly one | `{3, 4}` |
+
+With `&`, supply 3 would disappear from the list, although 300 units are in stock.
+
+**Can I write `delivered.keys() or consumed.keys()`?** No. It runs without an error, but the result is wrong:
+
+| Code | Result | What it does |
+|---|---|---|
+| `delivered.keys() \| consumed.keys()` | `{1, 2, 3, 4}` | Looks at **every item** and builds a new set |
+| `delivered.keys() or consumed.keys()` | Only the keys 1, 2, 3 | Takes **one of the two**, whole |
+
+`or` doesn't join anything. It returns the first value if it's truthy (here: not empty), and otherwise the second. Supply 4, which is only in `consumed`, would be missing.
+
+**JavaScript comparison:** `or` works like `||`, and `and` like `&&`. For sets, new JavaScript versions have `a.union(b)` and `a.intersection(b)`. The older way is `new Set([...a, ...b])`. In JavaScript, `|` and `&` only work with the bits of numbers. Python does that too when both sides are numbers: `5 | 3` is 7.
+
+**It works with sets and `.keys()`, not with lists:** `[1] | [2]` raises a `TypeError`. Write `set(a) | set(b)`.
+
+**Interview Q:** *What's the difference between `|` and `or` in Python?*
+
+`or` chooses one of two values: the first if it's truthy, otherwise the second. `|` is an operator that depends on the type: a union for sets, a merge for dictionaries, "one of these types" in a type hint.
+
+**Interview Q:** *How do you find the items that two lists have in common?*
+
+`set(a) & set(b)`. It's also fast, because a set finds an item without going through all the others. The order and duplicates are lost.
+
+---
+
+### 14. `list`: Python's array, and what `list[MedicalSupply]` means
 
 A **list** stores several values in one variable, in a fixed order. It's Python's version of a JavaScript array.
 
@@ -754,7 +822,7 @@ The editor knows the type of each item and suggests its fields, a type checker f
 
 ---
 
-### 14. `Session`, `Session(engine)` and `session`: class, call and object
+### 15. `Session`, `Session(engine)` and `session`: class, call and object
 
 Three things with almost the same name:
 

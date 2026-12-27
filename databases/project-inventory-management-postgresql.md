@@ -14,33 +14,34 @@
 3. Engine, connection and session
 4. `select` builds, `exec` runs, `all` collects
 5. `session.get()`: one row by its primary key, and the session's memory
+6. `add`, `flush`, `commit`, `refresh`: what happens at each step
 
 **Columns, keys and rules**
 
-6. `None` in Python, `NULL` in the database: where does the id come from?
-7. `unique=True` and `index=True`: does `sku` need both?
-8. A foreign key is a reference that the database checks
-9. `created_at`: a time needs its time zone
-10. `CHECK`: the database refuses bad values too
-11. `create_all` only creates missing tables
+7. `None` in Python, `NULL` in the database: where does the id come from?
+8. `unique=True` and `index=True`: does `sku` need both?
+9. A foreign key is a reference that the database checks
+10. `created_at`: a time needs its time zone
+11. `CHECK`: the database refuses bad values too
+12. `create_all` only creates missing tables
 
 **Calculating stock**
 
-12. Calculate the stock, don't store it
-13. `GROUP BY`: one total per supply, with an optional filter
-14. Two traps with `SUM`: no rows, and joined rows
-15. The N+1 query problem
+13. Calculate the stock, don't store it
+14. `GROUP BY`: one total per supply, with an optional filter
+15. Two traps with `SUM`: no rows, and joined rows
+16. The N+1 query problem
 
 **Several users at once**
 
-16. Two people take the last units: a transaction isn't enough
+17. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-17. What is Supabase, and who does what?
-18. The connection string, the driver and the pooler
-19. The engine connects late, and `pool_pre_ping` replaces dead connections
-20. Supabase's second door: the Data API
+18. What is Supabase, and who does what?
+19. The connection string, the driver and the pooler
+20. The engine connects late, and `pool_pre_ping` replaces dead connections
+21. Supabase's second door: the Data API
 
 ---
 
@@ -383,9 +384,96 @@ The session's memory of the objects it has loaded, by table and primary key. Loa
 
 ---
 
+### 6. `add`, `flush`, `commit`, `refresh`: what happens at each step
+
+```python
+# inventory_service.py (shortened: the check for a duplicate sku is left out)
+def create_supply(session: Session, data: MedicalSupplyCreate) -> MedicalSupply:
+    supply = MedicalSupply(**data.model_dump(mode="json"))
+    session.add(supply)
+    session.commit()
+    session.refresh(supply)
+    return supply
+```
+
+**In short:** `add` prepares the change, `flush` sends it, `commit` makes it permanent, `refresh` reads it back.
+
+I logged the SQL of each step:
+
+| Step | SQL sent | `supply.id` | Can others see the row? |
+|---|---|---|---|
+| `session.add(supply)` | None | `None` | No |
+| `session.flush()` | `INSERT` | 1 | No |
+| `session.commit()` | `COMMIT` | 1 | **Yes** |
+| `session.refresh(supply)` | `SELECT` | 1 | Yes |
+
+```mermaid
+flowchart TD
+    A["session.add<br/>the object waits in the session"] --> B["session.flush<br/>INSERT, PostgreSQL makes the id"]
+    B --> C{"Everything OK?"}
+    C -->|Yes| D["session.commit<br/>permanent, others can see it"]
+    C -->|No| E["session.rollback<br/>the row is gone"]
+    D --> F["session.refresh<br/>SELECT, the object is filled again"]
+```
+
+**Why does the project never call `flush()`?** `commit()` does it first, by itself. With only `add` and `commit`, the log showed `INSERT` and then `COMMIT`.
+
+**When do I call `flush()` myself?** When I need the new id **before** the commit. General example: a supply and its first delivery, both or neither:
+
+```python
+session.add(supply)
+session.flush()                       # now supply.id exists
+
+delivery = SupplyDelivery(supply_id=supply.id, quantity=100, ...)
+session.add(delivery)
+session.commit()                      # saves both together
+```
+
+| What I tried | Result |
+|---|---|
+| Both correct | Both saved |
+| The delivery is wrong (no vendor) | Error, and the supply **isn't** saved either |
+| Without `flush()` | `supply.id` is still `None`: `null value in column "supply_id"` |
+| A `commit()` in place of `flush()` | The supply stays, although the delivery fails |
+
+`flush()` also shows database errors early: a duplicate `sku` failed at `flush()`, before any commit.
+
+**Why `refresh()`, if the id is already there after `flush()`?** Because `commit()` empties the object. SQLAlchemy marks all values as **expired**: another request may have changed the row since. The values come back in one of two ways:
+
+| After `commit()`, without `refresh()` | Result |
+|---|---|
+| `supply.name` | Works: SQLAlchemy quietly sends a `SELECT` first |
+| `supply.model_dump()` | **`{}`**: an empty dictionary, with no error |
+| `supply.name` after the session is closed | `DetachedInstanceError` |
+
+The second line is the reason in this project. The route builds its answer with `MedicalSupplyRead(**supply.model_dump(), current_stock=0)`. Without `refresh()`, all fields would be missing. So `refresh()` isn't there to get the id. It fills the whole object again.
+
+(`Session(engine, expire_on_commit=False)` switches the emptying off. Then `model_dump()` worked without `refresh()`, but the values can be old.)
+
+**The four states of an object:**
+
+| State | Meaning |
+|---|---|
+| Transient | A normal Python object; the session doesn't know it |
+| Pending | After `add`: waiting for the `INSERT` |
+| Persistent | After `flush`: it has a row in the database |
+| Detached | The session is closed; the object is alone again |
+
+**Prisma comparison:** `prisma.medicalSupply.create()` does insert, commit and reading back in one call. For two rows, you use `$transaction`.
+
+**Interview Q:** *When do you call `flush()` yourself?*
+
+When I need a value that the database makes, usually the id, and the transaction must stay open. For example, I create a parent and its child together, so that both are saved or neither.
+
+**Interview Q:** *Why call `refresh()` after `commit()`?*
+
+After a commit, SQLAlchemy marks the object's values as expired. `refresh` loads them again with one `SELECT`. That matters when I turn the object into a dictionary or use it after the session is closed.
+
+---
+
 ## Columns, keys and rules
 
-### 6. `None` in Python, `NULL` in the database: where does the id come from?
+### 7. `None` in Python, `NULL` in the database: where does the id come from?
 
 ```python
 id: int | None = Field(default=None, primary_key=True)
@@ -449,7 +537,7 @@ Not necessarily. The counter also moves when an insert is cancelled or fails. Id
 
 ---
 
-### 7. `unique=True` and `index=True`: does `sku` need both?
+### 8. `unique=True` and `index=True`: does `sku` need both?
 
 ```python
 sku: str = Field(unique=True, index=True)
@@ -514,7 +602,7 @@ The SKU belongs to the business and can change. The `id` has no meaning, so it n
 
 ---
 
-### 8. A foreign key is a reference that the database checks
+### 9. A foreign key is a reference that the database checks
 
 A **foreign key** is a column that points to a primary key or a unique column of a table **in the same database**. PostgreSQL then guarantees that the row it points to exists. This guarantee is called **referential integrity**.
 
@@ -571,7 +659,7 @@ By default, PostgreSQL refuses. I can choose something else with `ON DELETE`: `C
 
 ---
 
-### 9. `created_at`: a time needs its time zone
+### 10. `created_at`: a time needs its time zone
 
 ```python
 created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
@@ -602,7 +690,7 @@ This matters here because the clinics are in two countries, the US and the UK.
 
 ---
 
-### 10. `CHECK`: the database refuses bad values too
+### 11. `CHECK`: the database refuses bad values too
 
 `quantity: int` also accepts −5. The table model doesn't validate, so I could save a delivery with quantity −5 for clinic 99, with **no error**. The API schema will stop this. But a seed script, a second app or someone in the Supabase dashboard doesn't go through the API.
 
@@ -641,7 +729,7 @@ The API isn't the only way to the data: there are scripts, other services and ma
 
 ---
 
-### 11. `create_all` only creates missing tables
+### 12. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # in main.py, when the app starts
@@ -684,7 +772,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 12. Calculate the stock, don't store it
+### 13. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -753,7 +841,7 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 13. `GROUP BY`: one total per supply, with an optional filter
+### 14. `GROUP BY`: one total per supply, with an optional filter
 
 **`SUM`** adds up rows. **`GROUP BY`** first sorts the rows into groups, so you get one sum **per group**:
 
@@ -841,7 +929,7 @@ The database sends one row per supply instead of every order. With a million ord
 
 ---
 
-### 14. Two traps with `SUM`: no rows, and joined rows
+### 15. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -918,7 +1006,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 15. The N+1 query problem
+### 16. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -995,7 +1083,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 16. Two people take the last units: a transaction isn't enough
+### 17. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -1066,7 +1154,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 17. What is Supabase, and who does what?
+### 18. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -1124,7 +1212,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 18. The connection string, the driver and the pooler
+### 19. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -1180,7 +1268,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 19. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 20. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1227,7 +1315,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 20. Supabase's second door: the Data API
+### 21. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 
