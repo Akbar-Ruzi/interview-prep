@@ -13,11 +13,12 @@
 4. From `uvicorn` to ready: what happens when the app starts
 5. The whole life of a request, from React to Supabase and back
 6. Two dependencies in one route, and passing the session on
-7. The login check on the router, and the user in the route
-8. Table model or schema: `table=True` doesn't validate
-9. `POST /inventory/orders/inbound`: three inputs become one row
-10. `POST /inventory/orders/outbound`: check everything, then save
-11. One list from two tables
+7. One session object, all the way from `get_db` to `session.get()`
+8. The login check on the router, and the user in the route
+9. Table model or schema: `table=True` doesn't validate
+10. `POST /inventory/orders/inbound`: three inputs become one row
+11. `POST /inventory/orders/outbound`: check everything, then save
+12. One list from two tables
 
 ---
 
@@ -411,7 +412,86 @@ No, not if I call the function myself. FastAPI only fills in `Depends` for route
 
 ---
 
-### 7. The login check on the router, and the user in the route
+### 7. One session object, all the way from `get_db` to `session.get()`
+
+Is the `session` in the service really the one that `get_db` created? **Yes, the same object.** I printed `id(session)` in all three places, and it was the same number each time.
+
+```python
+# database.py
+def get_db() -> Iterator[Session]:
+    with Session(engine) as session:          # 1. created here
+        yield session                         # 2. handed to FastAPI
+
+
+# routers/inventory.py (shortened)
+DbSession = Annotated[Session, Depends(get_db)]
+
+@router.get("/products/{supply_id}")
+def get_product(supply_id: int, session: DbSession) -> MedicalSupplyRead:      # 3. FastAPI passes it in
+    supply = inventory_service.get_supply(session, supply_id)                  # 4. I pass it on
+    ...
+
+
+# inventory_service.py
+def get_supply(session: Session, supply_id: int) -> MedicalSupply | None:      # 5. same object
+    return session.get(MedicalSupply, supply_id)
+```
+
+FastAPI makes step 3. Step 4 is a normal function call. `session: Session` in the service **doesn't create** a session. It's only a type hint: "please give me one".
+
+**The whole way,** for `GET /inventory/supplies/5` (an example; in the project, the address is `/inventory/products/5` and the route is `get_product`):
+
+```mermaid
+flowchart TD
+    A["HTTP GET Request"] --> B["FastAPI finds read_supply route"]
+    B --> C["Extract supply_id = 5"]
+    C --> D["Resolve Depends get_db"]
+    D --> E["Call get_db"]
+    E --> F["Create Session using engine"]
+    F --> G["Yield session object"]
+    G --> H["Inject session into read_supply"]
+    H --> I["Call get_supply with session and 5"]
+    I --> J["session.get MedicalSupply, 5"]
+    J --> K["Retrieve record"]
+    K --> L["Return HTTP response"]
+    L --> M["Close session"]
+```
+
+Two details that the diagram doesn't show: the login check runs first, and the **type** of `supply_id` is checked after `get_db`. For `/supplies/abc`, I saw the session open, and then the answer was a 422. The route didn't run.
+
+**What does each part do?**
+
+| Part | Question it answers |
+|---|---|
+| `Session` | What type of object do I need? |
+| `get_db` | Who provides the object? |
+| `Depends` | How do I declare the dependency? |
+| `Annotated` | How do I combine the type and the dependency? |
+| `session` | Where do I receive the actual object? |
+| FastAPI | Who passes it in and cleans up? |
+
+**What is the metadata in `Annotated[Session, Depends(get_db)]`?** It's `Depends(get_db)`: extra information next to the type. `Annotated` holds an **instruction**, not the session. You can look inside:
+
+```python
+DbSession.__origin__       # Session: the type
+DbSession.__metadata__     # (Depends(dependency=<function get_db>, ...),)
+```
+
+Read it as `Annotated[what I need, how to get it]`. This line runs once, when the app starts, and at that moment there is no session yet. For each request, FastAPI reads the instruction, calls `get_db` and gets a new session.
+
+(This is a different metadata from `SQLModel.metadata`, which is the list of all tables. The word only means "data about something".)
+
+**Interview Q:** *How does a database session get from `get_db` into your service function?*
+
+`get_db` creates it and yields it. FastAPI sees `Depends(get_db)` on the route, runs `get_db` and passes the session in as a parameter. The route passes the same object on to the service as a normal argument.
+
+**Interview Q:** *Does `Annotated[Session, Depends(get_db)]` contain a session?*
+
+No. It contains the type and an instruction for FastAPI. The session is created later, separately for each request.
+
+---
+
+### 8. The login check on the router, and the user in the route
 
 ```python
 # routers/inventory.py
@@ -506,7 +586,7 @@ By default no. It calls it once and shares the result with everything in that re
 
 ---
 
-### 8. Table model or schema: `table=True` doesn't validate
+### 9. Table model or schema: `table=True` doesn't validate
 
 SQLModel classes look like Pydantic models, so it's tempting to use one class for everything. But a class with `table=True` **skips validation** when you create an object:
 
@@ -601,7 +681,7 @@ Table models don't validate when they're created, and the table and the API need
 
 ---
 
-### 9. `POST /inventory/orders/inbound`: three inputs become one row
+### 10. `POST /inventory/orders/inbound`: three inputs become one row
 
 Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
 
@@ -709,7 +789,7 @@ FastAPI checks the token and loads the user, opens a session and validates the b
 
 ---
 
-### 10. `POST /inventory/orders/outbound`: check everything, then save
+### 11. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -776,7 +856,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 11. One list from two tables
+### 12. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 

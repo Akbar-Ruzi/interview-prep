@@ -13,33 +13,34 @@
 2. SQLAlchemy, SQLModel and Pydantic: who does what?
 3. Engine, connection and session
 4. `select` builds, `exec` runs, `all` collects
+5. `session.get()`: one row by its primary key, and the session's memory
 
 **Columns, keys and rules**
 
-5. `None` in Python, `NULL` in the database: where does the id come from?
-6. `unique=True` and `index=True`: does `sku` need both?
-7. A foreign key is a reference that the database checks
-8. `created_at`: a time needs its time zone
-9. `CHECK`: the database refuses bad values too
-10. `create_all` only creates missing tables
+6. `None` in Python, `NULL` in the database: where does the id come from?
+7. `unique=True` and `index=True`: does `sku` need both?
+8. A foreign key is a reference that the database checks
+9. `created_at`: a time needs its time zone
+10. `CHECK`: the database refuses bad values too
+11. `create_all` only creates missing tables
 
 **Calculating stock**
 
-11. Calculate the stock, don't store it
-12. `GROUP BY`: one total per supply, with an optional filter
-13. Two traps with `SUM`: no rows, and joined rows
-14. The N+1 query problem
+12. Calculate the stock, don't store it
+13. `GROUP BY`: one total per supply, with an optional filter
+14. Two traps with `SUM`: no rows, and joined rows
+15. The N+1 query problem
 
 **Several users at once**
 
-15. Two people take the last units: a transaction isn't enough
+16. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-16. What is Supabase, and who does what?
-17. The connection string, the driver and the pooler
-18. The engine connects late, and `pool_pre_ping` replaces dead connections
-19. Supabase's second door: the Data API
+17. What is Supabase, and who does what?
+18. The connection string, the driver and the pooler
+19. The engine connects late, and `pool_pre_ping` replaces dead connections
+20. Supabase's second door: the Data API
 
 ---
 
@@ -246,6 +247,19 @@ flowchart TD
 
 **A session is not a connection.** It borrows one from the pool for its first query and gives it back after `commit()` or when it closes. I counted the borrowed connections: 0 after opening the session, 1 after the first query, 0 after `commit()`.
 
+**HTTP ends at FastAPI.** The session doesn't send HTTP requests to the database. The driver talks to PostgreSQL in the database's own protocol:
+
+```mermaid
+flowchart TD
+    A["Frontend / Client"] -->|HTTP Request| B["FastAPI"]
+    B --> C["Database Session"]
+    C --> D["Engine"]
+    D --> E["Database Driver - psycopg2"]
+    E -->|SQL over PostgreSQL protocol| F["Supabase PostgreSQL"]
+```
+
+(Supabase also has a second way in that does use HTTP, the Data API. This project's code doesn't use it.)
+
 **Why a pool?** Opening a connection is slow. I ran 20 small queries: about 1.4 ms with a pool and 28 ms with a new connection each time. That was on my own laptop. Over a network the difference is much larger. By default, SQLAlchemy keeps 5 connections and can open 10 more.
 
 **Interview Q:** *Why one engine but many sessions?*
@@ -308,9 +322,70 @@ Not by itself. `select` only describes the query, so I can add filters or a limi
 
 ---
 
+### 5. `session.get()`: one row by its primary key, and the session's memory
+
+```python
+# inventory_service.py
+def get_supply(session: Session, supply_id: int) -> MedicalSupply | None:
+    """One supply, or None if the id does not exist."""
+    return session.get(MedicalSupply, supply_id)
+```
+
+Read it as `session.get(which table, which primary key)`. If the row exists, you get an object. If not, you get `None`, with no error. The route turns `None` into a 404.
+
+**How does it know which column to search?** From the model: `id` has `primary_key=True`. The SQL that I logged ends with:
+
+```sql
+WHERE medicalsupply.id = 3
+```
+
+**Only the primary key works.** `sku` is unique, but it isn't the primary key. `session.get(MedicalSupply, "HCR-PPE-001")` would search for it in `id`, and PostgreSQL refuses: `invalid input syntax for type integer`. For any other column, use `select`:
+
+```python
+session.exec(select(MedicalSupply).where(MedicalSupply.sku == "HCR-PPE-001")).first()
+```
+
+**The session remembers what it loaded.** This memory is called the **identity map**: one object for each row, inside one session. So `get` looks there first:
+
+```mermaid
+flowchart TD
+    A["session.get(MedicalSupply, 3)"] --> B{"Is this row already in the session?"}
+    B -->|Yes| C["Return the same object, no query"]
+    B -->|No| D["SELECT ... WHERE id = 3"]
+    D --> E{"Row found?"}
+    E -->|Yes| F["Create the object and remember it"]
+    E -->|No| G["Return None"]
+```
+
+I counted the queries:
+
+| Call, in one session | Queries | Result |
+|---|---|---|
+| `get(MedicalSupply, 3)` | 1 | The object |
+| The same call again | **0** | The **same** object (`a is b` is `True`) |
+| `select(...)` for id 3 | 1 | Also the same object |
+| `get(MedicalSupply, 100)`, twice | 1 each time | `None`: a missing row isn't remembered |
+| `get(MedicalSupply, 3)` after `commit()` | 1 | Loaded again |
+
+**The trap: the remembered object can be old.** I loaded a supply, then changed its name in a second session. The first session still showed the old name, even after a new `select`. It saw the new name after `commit()`, or with `session.get(MedicalSupply, 3, populate_existing=True)`. With one short session per request, this is rarely a problem.
+
+**Not the same as `dict.get()`.** `stock.get(3, 0)` reads from a Python dictionary, and its second value is the default. In `session.get(MedicalSupply, 3)`, the second value is the key.
+
+**JavaScript comparison:** the result is like `supplies.find((s) => s.id === 3)`, with `None` in place of `undefined`. But `find` goes through an array in memory, while PostgreSQL uses the index of the primary key. In Prisma, it's `findUnique({ where: { id: 3 } })`.
+
+**Interview Q:** *`session.get()` or `select().where()`?*
+
+`get` for one row by its primary key: it's shorter, and it skips the query if the session already has the row. `select` for every other column, several rows, joins or sorting.
+
+**Interview Q:** *What is the identity map?*
+
+The session's memory of the objects it has loaded, by table and primary key. Loading the same row twice gives the same object, so there are never two different versions of one row in a session.
+
+---
+
 ## Columns, keys and rules
 
-### 5. `None` in Python, `NULL` in the database: where does the id come from?
+### 6. `None` in Python, `NULL` in the database: where does the id come from?
 
 ```python
 id: int | None = Field(default=None, primary_key=True)
@@ -374,7 +449,7 @@ Not necessarily. The counter also moves when an insert is cancelled or fails. Id
 
 ---
 
-### 6. `unique=True` and `index=True`: does `sku` need both?
+### 7. `unique=True` and `index=True`: does `sku` need both?
 
 ```python
 sku: str = Field(unique=True, index=True)
@@ -439,7 +514,7 @@ The SKU belongs to the business and can change. The `id` has no meaning, so it n
 
 ---
 
-### 7. A foreign key is a reference that the database checks
+### 8. A foreign key is a reference that the database checks
 
 A **foreign key** is a column that points to a primary key or a unique column of a table **in the same database**. PostgreSQL then guarantees that the row it points to exists. This guarantee is called **referential integrity**.
 
@@ -496,7 +571,7 @@ By default, PostgreSQL refuses. I can choose something else with `ON DELETE`: `C
 
 ---
 
-### 8. `created_at`: a time needs its time zone
+### 9. `created_at`: a time needs its time zone
 
 ```python
 created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
@@ -527,7 +602,7 @@ This matters here because the clinics are in two countries, the US and the UK.
 
 ---
 
-### 9. `CHECK`: the database refuses bad values too
+### 10. `CHECK`: the database refuses bad values too
 
 `quantity: int` also accepts −5. The table model doesn't validate, so I could save a delivery with quantity −5 for clinic 99, with **no error**. The API schema will stop this. But a seed script, a second app or someone in the Supabase dashboard doesn't go through the API.
 
@@ -566,7 +641,7 @@ The API isn't the only way to the data: there are scripts, other services and ma
 
 ---
 
-### 10. `create_all` only creates missing tables
+### 11. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # in main.py, when the app starts
@@ -609,7 +684,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 11. Calculate the stock, don't store it
+### 12. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -678,7 +753,7 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 12. `GROUP BY`: one total per supply, with an optional filter
+### 13. `GROUP BY`: one total per supply, with an optional filter
 
 **`SUM`** adds up rows. **`GROUP BY`** first sorts the rows into groups, so you get one sum **per group**:
 
@@ -766,7 +841,7 @@ The database sends one row per supply instead of every order. With a million ord
 
 ---
 
-### 13. Two traps with `SUM`: no rows, and joined rows
+### 14. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -843,7 +918,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 14. The N+1 query problem
+### 15. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -920,7 +995,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 15. Two people take the last units: a transaction isn't enough
+### 16. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -991,7 +1066,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 16. What is Supabase, and who does what?
+### 17. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -1049,7 +1124,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 17. The connection string, the driver and the pooler
+### 18. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -1105,7 +1180,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 18. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 19. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1152,7 +1227,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 19. Supabase's second door: the Data API
+### 20. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 

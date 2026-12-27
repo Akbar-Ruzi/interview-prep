@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, and the last three are about `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to thirteenth are about `inventory_service.py`, and the last one is about the `Session` class. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -20,6 +20,7 @@
 11. `type[SupplyDelivery]`: the class itself, not an object
 12. A dictionary comprehension over two dictionaries
 13. `list`: Python's array, and what `list[MedicalSupply]` means
+14. `Session`, `Session(engine)` and `session`: class, call and object
 
 ---
 
@@ -750,3 +751,47 @@ A list is mutable: I can add, change and remove items. A tuple is immutable. If 
 **Interview Q:** *Python doesn't check type hints when it runs. So why write `list[MedicalSupply]`?*
 
 The editor knows the type of each item and suggests its fields, a type checker finds mistakes before the program runs, and the reader sees what the function returns. In FastAPI, the return type of a route is also used to check and document the response.
+
+---
+
+### 14. `Session`, `Session(engine)` and `session`: class, call and object
+
+Three things with almost the same name:
+
+```python
+from sqlmodel import Session
+
+with Session(engine) as session:
+    supply = session.get(MedicalSupply, 5)
+```
+
+| Code | What it is | Where it comes from |
+|---|---|---|
+| `Session` | The class, a plan for objects | The SQLModel library |
+| `Session(engine)` | A call that creates one object | Called in `get_db`, in `database.py` |
+| `session` | A variable that holds this object | Created again for each request |
+| `engine` | The object passed to the constructor | Created once in `database.py` |
+
+**No `new` in Python.** TypeScript writes `const session = new Session(engine)`. Python calls the class like a function. By convention, class names start with a capital letter and variables with a small one. Python sees `Session` and `session` as two different names.
+
+**Is `session.get()` a built-in function?** No. Built-in functions, such as `print()` and `len()`, are always there, without an import. `get()` is a **method**: a function that belongs to a class and is called on an object.
+
+**Where is `get()` written?** Not in SQLModel. SQLModel's `Session` **inherits** it from SQLAlchemy's `Session`:
+
+```mermaid
+flowchart TD
+    A["SQLAlchemy Session<br/>get, add, delete, commit, rollback, refresh"] -->|is inherited by| B["SQLModel Session<br/>adds exec"]
+    B -->|"Session(engine)"| C["session: one object with all these methods"]
+```
+
+I checked what SQLModel's class defines itself: `exec`, plus its own versions of `execute` and `query`. Everything else in the diagram comes from SQLAlchemy. That's why the documentation for `session.get()` is on the SQLAlchemy site.
+
+**To see it yourself:** in VS Code, hold Cmd (Ctrl on Windows) and click on `Session` or `get`. The editor opens the library's code.
+
+**Interview Q:** *What's the difference between a class and an instance?*
+
+The class is the definition: which data and methods the objects have. An instance is one object made from it, with its own data. `Session` is the class, and each request gets its own instance.
+
+**Interview Q:** *What's the difference between a built-in function and a library method?*
+
+A built-in function, such as `len()`, comes with Python and needs no import. A library method belongs to a class from an installed package, and I call it on an object: `session.get(...)`.
