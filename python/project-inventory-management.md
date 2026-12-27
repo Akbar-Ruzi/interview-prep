@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, and the last two are about `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, and the last three are about `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -19,6 +19,7 @@
 10. A discriminated union in Pydantic
 11. `type[SupplyDelivery]`: the class itself, not an object
 12. A dictionary comprehension over two dictionaries
+13. `list`: Python's array, and what `list[MedicalSupply]` means
 
 ---
 
@@ -657,3 +658,95 @@ I loop over the union of the keys, `a.keys() | b.keys()`, and read each value wi
 **Interview Q:** *What does an underscore before or after a name mean in Python?*
 
 Before the name (`_helper`): internal, please don't use it from outside. Python doesn't enforce it. After the name (`id_`, `class_`): only there to avoid a conflict with a built-in name or a keyword.
+
+---
+
+### 13. `list`: Python's array, and what `list[MedicalSupply]` means
+
+A **list** stores several values in one variable, in a fixed order. It's Python's version of a JavaScript array.
+
+| Property | Meaning |
+|---|---|
+| Ordered | Items keep the order in which they were added |
+| Mutable | You can add, change and remove items |
+| Indexed | The first item is `items[0]` |
+| Allows duplicates | The same value can appear twice |
+| Mixed types possible | `["Gloves", 30, True, None]` works, but one type per list is clearer |
+
+**Python and JavaScript side by side:**
+
+| Operation | Python | JavaScript |
+|---|---|---|
+| Add at the end | `items.append("apple")` | `items.push("apple")` |
+| Remove the last item | `items.pop()` | `items.pop()` |
+| Length | `len(items)` | `items.length` |
+| Is it in there? | `"apple" in items` | `items.includes("apple")` |
+| Last item | `items[-1]` | `items.at(-1)` |
+| Index too high | `IndexError` | `undefined` |
+| Same content? | `[1] == [1]` is `True` | `[1] == [1]` is `false` |
+| Empty list in an `if` | Counts as false | Counts as **true** |
+
+The last three are the ones that surprise JavaScript developers.
+
+**In the project, `list` appears twice in one function,** with two different jobs:
+
+```python
+# inventory_service.py (written in one line)
+def list_supplies(session: Session) -> list[MedicalSupply]:                                # 1
+    return list(session.exec(select(MedicalSupply).order_by(MedicalSupply.id)).all())      # 2
+```
+
+**1. `list[MedicalSupply]` is a type hint:** a list whose items are `MedicalSupply` objects. In TypeScript, it's `MedicalSupply[]` or `Array<MedicalSupply>`. Both `list[int]` and `list[float]` are `number[]` there.
+
+**2. `list(...)` is a call:** it makes a new list from anything you can loop over. `list((1, 2, 3))` gives `[1, 2, 3]`, and `list("abc")` gives `['a', 'b', 'c']`. In JavaScript, it's `Array.from(...)`.
+
+**Is `list()` needed after `.all()`?** Not for the program: I checked, and `.all()` already returned a real `list`. It's there for the **type checker**. SQLAlchemy declares the result of `.all()` as a `Sequence`, a more general type that promises only reading. Without `list()`, mypy reported:
+
+```text
+Incompatible return value type (got "Sequence[M]", expected "list[M]")
+```
+
+(`M` was the model in my small test.) Two correct solutions: keep `list()`, which copies the list, or write `-> Sequence[MedicalSupply]`.
+
+**The hint isn't checked when the program runs:**
+
+```python
+numbers: list[int] = [1, 2, 3]
+numbers.append("Hello")        # runs: [1, 2, 3, 'Hello']
+```
+
+mypy reports it: `Argument 1 to "append" of "list" has incompatible type "str"; expected "int"`.
+
+**Assigning doesn't copy.** After `b = a`, both names point to the same list, as in JavaScript:
+
+```python
+a = [1, 2]
+b = a               # the same list
+c = list(a)         # a copy; also a.copy() or a[:]
+b.append(3)
+print(a)            # [1, 2, 3]
+print(c)            # [1, 2]
+```
+
+```mermaid
+flowchart LR
+    A["a"] --> L1["One list: 1, 2, 3"]
+    B["b"] --> L1
+    C["c = list(a)"] --> L2["A copy: 1, 2"]
+```
+
+The copy is **shallow**: the list is new, but the objects in it are the same ones, like `[...a]` in JavaScript.
+
+**List or tuple?** A tuple, `(1, 2)`, can't be changed after it's made: `'tuple' object does not support item assignment`. Use a list for many items of the same kind, and a tuple for a small, fixed group, such as `(supply_id, total)`.
+
+**Interview Q:** *What's the difference between a list and a tuple?*
+
+A list is mutable: I can add, change and remove items. A tuple is immutable. If its values are immutable too, it can also be a dictionary key, which a list can't.
+
+**Interview Q:** *What's the difference between `b = a` and `b = list(a)`?*
+
+`b = a` gives the same list a second name, so a change through one is visible through the other. `list(a)` makes a new list, but only a shallow copy: the items themselves are shared.
+
+**Interview Q:** *Python doesn't check type hints when it runs. So why write `list[MedicalSupply]`?*
+
+The editor knows the type of each item and suggests its fields, a type checker finds mistakes before the program runs, and the reader sees what the function returns. In FastAPI, the return type of a route is also used to check and document the response.

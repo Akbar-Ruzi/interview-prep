@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The stock calculation is written in `services/api/inventory_service.py`. The other queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The supply queries and the stock calculation are written in `services/api/inventory_service.py`. The order queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -162,7 +162,7 @@ flowchart TD
     F --> G[("Supabase PostgreSQL")]
 ```
 
-(The router has no routes yet, and the service only calculates the stock so far.) On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
+On the way back, SQLAlchemy turns the row into an object, and FastAPI turns the object into JSON.
 
 **The four operations with a session:**
 

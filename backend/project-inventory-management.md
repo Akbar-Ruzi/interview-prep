@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router exists and is protected, but it has no routes yet. The service, `inventory_service.py`, calculates the stock. The routes and the other service functions follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes. The service, `inventory_service.py`, saves supplies and calculates the stock. The order routes follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -68,7 +68,7 @@ There is no route to change or delete a stock number. A mistake is corrected wit
 | 5. Seed and check | Example data, all error cases | Correct totals |
 | 6. Submission | Review, commit, push | Pull request |
 
-On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup, the empty, protected router, the schemas and the stock calculation were written. The inventory routes were not.
+On December 26, 2026, the login, the engine, `get_db`, the three tables, their creation at startup, the empty, protected router, the schemas and the stock calculation were written. The three product routes followed on December 27. The order routes were not written yet.
 
 **Four things to remember:**
 
@@ -341,7 +341,7 @@ An inventory route needs to know **who** is asking and needs a **session**. Thes
 ```python
 @router.get("/products")
 def get_inventory(user: CurrentUser, session: Db):
-    return inventory_service.list_products(session)
+    return inventory_service.list_supplies(session)
 ```
 
 ```mermaid
@@ -372,9 +372,9 @@ Both are safe, and an unused session never takes a connection. But "user first" 
 **The service gets the session as a normal argument:**
 
 ```python
-# inventory_service.py (this function is planned)
-def list_products(session: Session) -> list[MedicalSupply]:
-    return session.exec(select(MedicalSupply)).all()
+# inventory_service.py
+def list_supplies(session: Session) -> list[MedicalSupply]:
+    return list(session.exec(select(MedicalSupply).order_by(MedicalSupply.id)).all())
 ```
 
 `Depends` only works in functions that FastAPI calls: routes and other dependencies. In a service, `session = Depends(get_db)` would be a plain `Depends` object, not a session. Passing the session also means that several service functions can share **one transaction**, and a test can pass its own session.
@@ -399,7 +399,7 @@ flowchart TD
     P --> INV["Inventory"]
 ```
 
-The inventory router has no routes yet, and its service only calculates the stock so far. The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
+The diagram leaves out two existing routers, suppliers and knowledge. The supplier routes have no service: they call `database.py` directly.
 
 **Interview Q:** *Why pass the session to the service instead of opening one there?*
 
@@ -671,7 +671,7 @@ This path is the only link between the two databases.
 | `inventory_models.py` | How is the data stored? |
 | `inventory_schemas.py` | What does the API accept and return? |
 | `inventory_service.py` | Which business rules apply? |
-| `routers/inventory.py` (no routes yet) | Which URLs can the client use? |
+| `routers/inventory.py` | Which URLs can the client use? |
 
 **How the files work together** (a **layered architecture**):
 
