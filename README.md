@@ -19,6 +19,39 @@ Within each subject, files are listed oldest first.
 | Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/project-healthcore-telemetry-plan.md) |
 | Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/project-stackmeet.md) |
 
+## Find by topic
+
+The folders are subjects, not libraries. This is where to find one library or framework across the files. The concepts are listed by name, because their numbers can change.
+
+### FastAPI
+
+| Concepts | File |
+|---|---|
+| First routes, uvicorn and `/docs`, decorators, request body validation, `def` endpoints | [backend: Light Databases course](backend/course-storing-data-in-light-databases.md) |
+| `APIRouter`, `response_model`, input vs output models, path and query parameters, CORS, POST, GET, PATCH and DELETE | [backend: Supplier Directory API](backend/project-supplier-directory-api.md) |
+| `Depends` and dependency injection, dependencies with their own dependency, service layer and errors, form login, testing protected routes | [backend: Securing the API](backend/project-securing-api.md) |
+| `get_db` with `yield`, `lifespan`, app startup, the life of a request, router vs route dependencies, one session through all layers | [backend: Inventory Management](backend/project-inventory-management.md) |
+| `@asynccontextmanager`, the function behind `lifespan` | [python: Inventory Management](python/project-inventory-management.md) |
+
+### Pydantic
+
+| Concepts | File |
+|---|---|
+| Validate then store, `ValidationError`, type coercion, extra fields, `model_dump` and `model_validate` | [python: Light Databases course](python/course-storing-data-in-light-databases.md) |
+| Enums, `ConfigDict`, `Field` limits, optional fields, `field_validator` and `model_validator`, model inheritance | [python: Supplier Directory API](python/project-supplier-directory-api.md) |
+| Three models for one user, a validator that changes the value, `@classmethod`, `Literal`, `Annotated` | [python: Securing the API](python/project-securing-api.md) |
+| Reusable `Annotated` types, `from_attributes`, discriminated unions | [python: Inventory Management](python/project-inventory-management.md) |
+| Pydantic models are server code | [backend: Supplier Directory API](backend/project-supplier-directory-api.md) |
+| Table model vs schema, ignoring or refusing extra fields | [backend: Inventory Management](backend/project-inventory-management.md) |
+
+### SQLAlchemy and SQLModel
+
+| Concepts | File |
+|---|---|
+| ORM, engine and session, `select` and `exec`, `session.get()`, `flush`, `commit` and `refresh`, keys and indexes, `GROUP BY`, `SUM` traps, N+1 queries, row locks | [databases: Inventory Management](databases/project-inventory-management-postgresql.md) |
+| `get_db` step by step, `type[...]` for a table class, `Session` vs `session` | [python: Inventory Management](python/project-inventory-management.md) |
+| One session per request, table model vs schema, saving an order | [backend: Inventory Management](backend/project-inventory-management.md) |
+
 ## Format
 
 Each concept follows the same structure:
@@ -34,5 +67,6 @@ Where a picture helps, a concept also gets a **diagram** between the code and th
 - **One file per source, per subject.** A source is a project or a knowledge source such as a course, article, video or set of docs. Files are named `<subject>/<type>-<source-name>.md`. The type is one of `project`, `course`, `article`, `video` or `docs`. Examples: `python/project-supplier-directory-api.md`, `python/course-storing-data-in-light-databases.md`.
 - **Database files also name the database.** Files in `databases/` end with the database used, because sources use different databases. Example: `databases/project-supplier-directory-api-tinydb.md`.
 - **Only new knowledge.** A file covers only concepts that no earlier source (by date) has covered. Each file's header has a **Source** line and a **Builds on** line naming the earlier notes it relies on.
+- **"Find by topic" follows the notes.** When a new concept is about FastAPI, Pydantic, SQLAlchemy or SQLModel, its name is also added to that table.
 - **Each file stands on its own,** so it can be printed and read without the others.
 - **Printed files move to `printed/`.** A file stays editable until it is printed. Then it moves to `printed/<subject>/` with the same name, and is only edited to fix a real mistake. Nothing is printed yet.
