@@ -21,6 +21,7 @@
 12. `POST /inventory/orders/outbound`: check everything, then save
 13. One list from two tables
 14. What runs once, and what runs for each request
+15. Registration through all layers: what travels on each arrow
 
 ---
 
@@ -1085,3 +1086,70 @@ The arrows between the router and `get_db()` are really made by FastAPI: the rou
 **Interview Q:** *Which objects in a web app do you create once, and which for each request?*
 
 Once: settings, the database engine with its pool, HTTP clients. They're expensive to make and can be shared safely. For each request: the database session, the current user, the transaction. They belong to one caller, and sharing them would mix data between users.
+
+---
+
+### 15. Registration through all layers: what travels on each arrow
+
+`POST /users`, with the files in their folders: `routers/users.py`, `user_service.py` and `user_repository.py`.
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant A as API Router
+    participant S as User Service
+    participant R as User Repository
+    participant T as TinyDB
+    F->>A: Submit registration data
+    A->>A: Validate UserCreate
+    A->>S: create_user(data)
+    S->>R: find_user_by_email()
+    R->>T: Search email
+    T-->>R: Record or None
+    R-->>S: Record or None
+    alt Email already exists
+        S-->>A: EmailAlreadyRegisteredError
+        A-->>F: Error response
+    else New email
+        S->>S: Generate UUID
+        S->>S: Hash password
+        S->>S: Construct User
+        S->>S: model_dump(mode="json")
+        S->>R: insert_user(dictionary)
+        R->>T: Insert document
+        T-->>R: Document ID
+        R-->>S: Dictionary
+        S-->>A: User object
+        A-->>F: Public user response
+    end
+```
+
+One case is missing in the diagram: if `Validate UserCreate` fails, FastAPI sends a **422**, and the service is never called. I recorded the calls of three requests:
+
+| Request | Calls | Answer |
+|---|---|---|
+| New email | `find_user_by_email` → `hash_password` → `insert_user` | 201 |
+| The same email again | `find_user_by_email` | 409 |
+| `"nope"` as email | None | 422 |
+
+**The data changes its form at each border:**
+
+| Between | Form | Why |
+|---|---|---|
+| Frontend → router | JSON text | The only thing HTTP can carry here |
+| Router → service | `UserCreate` | Checked, still with the plain password |
+| Service → repository | A dictionary | Has the hash, and only values that fit into JSON |
+| Service → router | `User` | The full user, **with the hash** |
+| Router → frontend | JSON made from `UserRead` | Without the hash |
+
+- **The plain password goes no further than the service.** The repository only ever sees the hash.
+- **The service ignores what `insert_user` returns.** It already has the full `User`, with an id that it made itself.
+- **The last border is the most important one.** The service returns the hash too. Only `response_model=UserRead` removes it.
+
+**Interview Q:** *Walk me through a registration in your API, layer by layer.*
+
+FastAPI checks the body against `UserCreate`, or sends a 422. The service checks that the email is new, creates the id, hashes the password and builds the `User`. The repository stores it as a dictionary. The router returns it through `UserRead`, so the hash never leaves the server. If the email is taken, the service raises its own error, and the router turns it into a 409.
+
+**Interview Q:** *Why use a different type at each border, and not one dictionary for everything?*
+
+Each type shows what is allowed there. `UserCreate` has no role, so a client can't choose one. `User` has the hash, and `UserRead` doesn't. With one dictionary, I'd have to remember at every step which keys are safe.

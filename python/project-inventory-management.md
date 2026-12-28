@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, and the last one is about `inventory_repository.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators, custom exceptions and how `User(**record)` converts each value; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, the twenty-seventh is about `inventory_repository.py`, and the last two are about `user_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -34,6 +34,8 @@
 25. `error.errors()`: Pydantic's problems as a list
 26. What the settings check doesn't prove
 27. A function that returns `None` but changes its argument
+28. `User(**record)` or `User(record)`: why the two stars?
+29. Save and load: the full circle of an object
 
 ---
 
@@ -1511,3 +1513,112 @@ Neither fits exactly. The function gets a reference to the same object, but its 
 **Interview Q:** *What's the difference between `x: int | None` and `x: int | None = None`?*
 
 The first must be passed, but may be `None`. The second can be left out. In TypeScript, it's `x: number | null` and `x?: number`.
+
+---
+
+### 28. `User(**record)` or `User(record)`: why the two stars?
+
+```python
+# user_service.py
+record = user_repository.find_user_by_id(user_id)
+return User(**record) if record else None
+```
+
+A Pydantic model takes its values **by name**. `**record` opens the dictionary and passes each key as a named argument:
+
+```python
+User(**record)
+# the same as
+User(id=record["id"], email=record["email"], role=record["role"], ...)
+```
+
+`User(record)` passes **one** value without a name: the whole dictionary. Pydantic doesn't know which field that should be:
+
+```text
+TypeError: BaseModel.__init__() takes 1 positional argument but 2 were given
+```
+
+(The "1" is `self`, the new object. The "2" are `self` and your dictionary.)
+
+| Code | Result |
+|---|---|
+| `User(**record)` | A checked `User` |
+| `User.model_validate(record)` | The same `User`, **without stars**: this method expects the whole dictionary |
+| `User(record)` | `TypeError` |
+| `User(*record)` | `TypeError`: one star passes only the **keys** |
+
+**The stars aren't a Pydantic feature.** They work with every function, and the function decides what it needs. `users.insert(data)` has no stars, because `insert` wants one dictionary.
+
+**Why `if record else None`?** The search can give `None`, and `None` can't be opened:
+
+```text
+User(**None)    TypeError: Value after ** must be a mapping, not NoneType
+```
+
+**JavaScript comparison:** a class constructor often takes one object, `new User(record)`, so no spread is needed. That's why `User(record)` looks right at first. `User.model_validate(record)` is closest to it, or `UserSchema.parse(record)` in Zod.
+
+**Interview Q:** *Why `User(**record)` and not `User(record)`?*
+
+A Pydantic model accepts only named arguments. `**` turns each key of the dictionary into one. If I want to pass the dictionary as it is, I use `User.model_validate(record)`, which gives the same result.
+
+**Interview Q:** *What's the difference between `*` and `**` in a call?*
+
+`*` opens a list or tuple into arguments by position. `**` opens a dictionary into arguments by name. With `*` on a dictionary, I'd pass only its keys.
+
+---
+
+### 29. Save and load: the full circle of an object
+
+A JSON file can't hold a Python object. So the project converts it in both directions:
+
+```python
+user_repository.insert_user(user.model_dump(mode="json"))    # save
+User(**record)                                               # load
+```
+
+```mermaid
+flowchart LR
+    A["User Object"] -->|model_dump| B["Dictionary"]
+    B -->|insert| C[("TinyDB")]
+    C -->|get| D["Dictionary"]
+    D -->|User construction| E["User Object"]
+```
+
+| Word | Direction | Here |
+|---|---|---|
+| **Serialization** | Object → a form you can store or send | `model_dump(mode="json")` |
+| **Deserialization** | Stored form → object | `User(**record)`, which also **checks** the values |
+
+**Is it the same user at the end?** I saved one and loaded it: `loaded == user` is `True`, but `loaded is user` is `False`. It's a new object with the same values. `role` is a `Role` again, and `created_at` is a `datetime` again.
+
+**Only the right dump can be saved:**
+
+| Given to `insert` | Result |
+|---|---|
+| `user.model_dump(mode="json")` | Saved |
+| `user.model_dump()` | `TypeError: Object of type datetime is not JSON serializable` |
+| `user.model_dump_json()` | `ValueError: Document is not a Mapping`: it's text, not a dictionary |
+
+After both errors, the file was unchanged and still readable.
+
+**The circle can break without an error.** `SecretStr` hides its value, also in the JSON dump:
+
+```python
+# General example
+class Account(BaseModel):
+    password: SecretStr
+
+Account(password="hello").model_dump(mode="json")   # {'password': '**********'}
+```
+
+If you save that, the real value is lost: only stars are in the database. Here it's no problem, because `User` stores a hash as a normal `str`.
+
+**JavaScript comparison:** `JSON.stringify` and `JSON.parse`. But there, a `Date` comes back as a **string**, and nothing checks the data. You need a schema such as Zod for the second half. `User(**record)` does both.
+
+**Interview Q:** *What are serialization and deserialization?*
+
+Serialization turns an object into a form that can be stored or sent, such as JSON. Deserialization builds the object again from it. The second direction should also validate, because the stored data may be old or changed by hand.
+
+**Interview Q:** *How do you test that saving and loading loses nothing?*
+
+With a round trip: create an object, save it, load it, and compare the two with `==`. This finds a type that doesn't come back correctly, or a hidden value that was saved as stars.
