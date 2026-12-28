@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, and the last one is about saving a delivery. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, and the last two come from the settings in `config.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -27,6 +27,8 @@
 18. Three files called `models.py`: a later import replaces the earlier one
 19. Pydantic Settings: read and check `.env` in one class
 20. `SupplyDelivery(**data, user_uuid=...)`: into the table object and back
+21. `raise ... from error`, `from None`, or outside `except`
+22. `str()` and `repr()`: for people and for developers
 
 ---
 
@@ -992,26 +994,31 @@ The file was started directly, so Python treats it as a single script and doesn'
 `os.getenv` returns text or `None`, so each setting needs its own check. **`BaseSettings`** does it for all of them: it reads the environment and `.env`, converts the types and checks the limits. It's in its own package, `pydantic-settings`.
 
 ```python
-# General example: the plan for core/config.py
+# core/config.py (shortened)
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+API_DIR = Path(__file__).resolve().parent.parent     # services/api/
+REPO_ROOT = API_DIR.parent.parent
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
-        extra="ignore",                # .env may hold other names too
-        hide_input_in_errors=True,     # never print the values in an error
+        env_file=REPO_ROOT / ".env",   # found from every folder
+        env_ignore_empty=True,         # an empty value counts as missing
+        extra="ignore",                # .env also holds the RAG settings
     )
 
     database_url: SecretStr
-    jwt_secret: SecretStr = Field(min_length=32)
-    access_token_expire_minutes: int = Field(default=30, gt=0)
-    cors_origins: list[str] = ["http://localhost:3000"]
+    tinydb_path: Path = API_DIR / "data" / "healthcore_db.json"
+    jwt_secret: SecretStr
+    access_token_expire_minutes: int = Field(gt=0)
 
 
-settings = Settings()                  # runs once, at the first import
+settings = load_settings()             # runs once, at the first import
 ```
+
+`load_settings()` calls `Settings()` and turns Pydantic's error into a short message.
 
 `jwt_secret` is filled from `JWT_SECRET`: upper and lower case don't matter. A field without a default is **required**.
 
@@ -1038,12 +1045,14 @@ settings.jwt_secret.get_secret_value()           # the real value
 
 | Trap | What happened | Fix |
 |---|---|---|
-| Empty `JWT_SECRET=` | Accepted: an empty text is still a text | `Field(min_length=32)` |
-| Another setting is wrong or missing | The error showed the secret: `input_value={'jwt_secret': 'topsecret...` | `hide_input_in_errors=True` |
+| Empty `JWT_SECRET=` | Accepted: an empty text is still a text | `env_ignore_empty=True` (used here), or `Field(min_length=32)` |
+| Another setting is wrong or missing | The error showed the secret: `input_value={'jwt_secret': 'topsecret...` | A new error without the values (used here), or `hide_input_in_errors=True` |
 | `CORS_ORIGINS=http://a,http://b` | `SettingsError`: a list must be JSON | `CORS_ORIGINS=["http://a","http://b"]` |
-| App started from another folder | `.env` not found, all required fields missing | Start from the project root, or build the path from `__file__` |
+| App started from another folder | `.env` not found, all required fields missing | Build the path from `__file__` (used here), or always start from the project root |
 
-The second one surprised me. `SecretStr` protects the finished object, but the error is created before that, from the raw text. Such an error usually ends up in a log.
+`env_ignore_empty` stops an empty secret, but not a **weak** one: the project accepts `JWT_SECRET=abc`. Only `min_length` would refuse it.
+
+The second trap surprised me. `SecretStr` protects the finished object, but the error is created before that, from the raw text. Such an error usually ends up in a log.
 
 **TypeScript comparison:** like checking `process.env` with a Zod schema at startup.
 
@@ -1127,3 +1136,87 @@ A delivery has all the fields of its response schema, so Pydantic can read them 
 **Interview Q:** *What happens if you pass the same keyword argument twice, once through `**`?*
 
 Python raises a `TypeError`. In a dictionary, the later value wins without a word. So a call is safer when the values must not overwrite each other.
+
+---
+
+### 21. `raise ... from error`, `from None`, or outside `except`
+
+When you raise a new exception while handling another one, Python remembers the first and prints **both**. This is **exception chaining**. There are four ways, and the project uses three of them:
+
+| Code | The log shows | Good for |
+|---|---|---|
+| `raise New(...)` inside `except` | Both: "During handling of the above exception, another exception occurred" | Often an accident |
+| `raise New(...) from error` | Both: "The above exception was the direct cause of ..." | Keeping the cause for the developer |
+| `raise New(...) from None` | Only the new one | Hiding a detail that doesn't help |
+| `raise New(...)` **after** the `except` block | Only the new one | The first error must not be attached at all |
+
+```python
+# inventory_service.py: the database error is useful in the log
+except IntegrityError as error:
+    session.rollback()
+    raise DuplicateSkuError(data.sku) from error
+
+# routers/inventory.py: a normal 409, nothing more to say
+except inventory_service.DuplicateSkuError:
+    raise HTTPException(status_code=409, detail="...") from None
+```
+
+**In `config.py`, the first error is dangerous.** Pydantic's message can contain the secret:
+
+```python
+def load_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as error:
+        problems = [
+            f"{str(problem['loc'][0]).upper()}: {problem['msg']}"
+            for problem in error.errors()
+        ]
+    # Raised outside the `except`, because pydantic's own error can show secret values.
+    raise RuntimeError(
+        "Check these settings in .env (see .env.example):\n" + "\n".join(problems)
+    )
+```
+
+It takes only the **name** and the **message** of each problem, never the value.
+
+**Why not simply `from None`?** The normal log is clean then, too. But the old error is only hidden. It's still attached, as `__context__`, and a monitoring tool could read it:
+
+| | Printed | `error.__context__` |
+|---|---|---|
+| `from None` inside `except` | Only the new error | Still the old error, with the secret |
+| `raise` after the block | Only the new error | `None` |
+
+Two details: the `except` block doesn't stop the function here, so the code goes on to the `raise`. And the variable `error` is deleted at the end of the block. That's why `problems` is made inside it.
+
+**JavaScript comparison:** `throw new Error("...", { cause: error })` is like `from error`. JavaScript doesn't chain by itself.
+
+**Interview Q:** *What does `raise X from Y` do?*
+
+It raises `X` and stores `Y` as its cause, so the log shows both. I use it to turn a technical error into one of my own without losing the reason. `from None` hides the first error when it only confuses the reader.
+
+---
+
+### 22. `str()` and `repr()`: for people and for developers
+
+Every object has two text forms:
+
+| | `str(x)` | `repr(x)` |
+|---|---|---|
+| For | A reader | A developer who looks for a bug |
+| `"it"` | `it` | `'it'`, with quotes |
+| `date(2026, 12, 27)` | `2026-12-27` | `datetime.date(2026, 12, 27)` |
+| `SecretStr("abc")` | `**********` | `SecretStr('**********')` |
+| Used by | `print(x)`, `f"{x}"` | `f"{x!r}"`, the Python console, and **inside lists and dictionaries** |
+
+The last point surprises many people: `print([d])` shows `[datetime.date(2026, 12, 27)]`, although `print(d)` shows `2026-12-27`.
+
+**Why `repr` helps when you search for a bug:** `print("30")` and `print(30)` look the same. `repr` shows `'30'` and `30`, so you see that one is text. It also shows a space at the end: `'abc '`.
+
+**In your own class,** you write `__repr__`. If there's no `__str__`, `str()` uses `__repr__` too. Pydantic models have both. For the settings, the test checks `repr`, and I checked that `str` hides the secrets as well.
+
+**JavaScript comparison:** `str` is close to `String(x)`, and `repr` is close to what `console.log` shows for an object, or `JSON.stringify("30")`, which keeps the quotes.
+
+**Interview Q:** *What's the difference between `__str__` and `__repr__`?*
+
+`__str__` is the readable form for users, and `print` uses it. `__repr__` is the exact form for developers, and the console, logs and lists use it. If I write only one, it's `__repr__`, because `str()` falls back to it.

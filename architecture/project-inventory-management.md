@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026): one FastAPI app with users, suppliers, inventory, login and an AI knowledge base.
 > **Stack:** Python, FastAPI, SQLModel, TinyDB, Qdrant.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* architecture notes, which cover layers, coupling and cohesion, circular imports, folders by type or by feature, and KISS and YAGNI; the *Supplier Directory API* backend notes, which cover the data access layer; and this project's Python notes, which cover `__init__.py`, imports and Pydantic Settings.
-> **The structure in this file is a plan.** Today all files are flat in `services/api/`, with one `routers/` folder. I tested the claims on a copy with temporary data.
+> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
 
 ## Contents
 
@@ -163,7 +163,7 @@ No. DRY means that each piece of knowledge has one place, so that a change is ma
 | Example | `current_utc_timestamp()` | `DATABASE_URL`, `JWT_SECRET`, allowed origins |
 | Reads `.env` | No | Yes, and it's the only file that does |
 
-Today the settings are read in two files: `database.py` reads `DATABASE_URL` and `TINYDB_PATH`, and `security.py` reads `JWT_SECRET` and the token lifetime. With one `config.py`, all required settings are in one place and can be checked when the app starts.
+Before, the settings were read in two files: `database.py` read `DATABASE_URL` and `TINYDB_PATH`, and `security.py` read `JWT_SECRET` and the token lifetime. Since the move, `config.py` reads all of them, and the other files import `settings`. A missing `JWT_SECRET` now stops the app at the start. Before, the app started, and the error came only when someone logged in.
 
 **Interview Q:** *What is wrong with a big `utils.py`?*
 

@@ -2,8 +2,8 @@
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** pytest 9, FastAPI `TestClient`, SQLModel, TinyDB, a RAG pipeline with OpenAI and Qdrant.
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover what a fixture is, `parametrize`, making expired and forged tokens, `dependency_overrides`, and pytest's `pythonpath`; this project's Python notes, which cover `with`, `yield`, and `|` for dictionaries; and the *RAG Knowledge Base* notes, which cover the pipeline that is tested here.
-> Snippets come from `tests/`. I ran the whole suite and every experiment on a copy of the project. When I wrote this, the outbound route didn't exist yet.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover what a fixture is, `parametrize`, making expired and forged tokens, `dependency_overrides`, and pytest's `pythonpath`; this project's Python notes, which cover `with`, `yield`, `|` for dictionaries, Pydantic Settings, exception chaining and `repr()`; and the *RAG Knowledge Base* notes, which cover the pipeline that is tested here.
+> Snippets come from `tests/`. I ran the whole suite and every experiment on a copy of the project. When I wrote this, the outbound route didn't exist yet. The counts and times in the first nine concepts and the last one are from before `test_settings.py` was added. It brings the total from 54 to 61 tests.
 
 ## Contents
 
@@ -16,7 +16,10 @@
 7. Tests that fail for the right reason
 8. `monkeypatch`: replace a function where it's used
 9. A fake LLM: `SimpleNamespace` and recorded calls
-10. What passing tests don't prove
+10. `pytest.raises`: the test passes when the code fails
+11. `autouse` and `setenv`: test the settings without the real `.env`
+12. Test that a secret doesn't leak
+13. What passing tests don't prove
 
 ---
 
@@ -109,7 +112,7 @@ os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 
 **Why is this not in a fixture?** The app reads its settings and creates the engine at the moment it's **imported**. A fixture runs later, when the engine already points to Supabase. pytest loads the top `conftest.py` first, so these lines run before any import of the app.
 
-**And `.env`?** `load_dotenv()` doesn't replace values that already exist. So the test values win, and the tests can't reach the real data.
+**And `.env`?** Real environment variables win over the `.env` file, with `load_dotenv()` and with Pydantic Settings. So the test values win, and the tests can't reach the real data.
 
 **`=` or `setdefault`?**
 
@@ -515,7 +518,195 @@ I replace the client with a fake that returns a fixed answer and records the req
 
 ---
 
-### 10. What passing tests don't prove
+### 10. `pytest.raises`: the test passes when the code fails
+
+Normally, an exception makes a test fail. Here it's the **right** result: the API must not start with wrong settings.
+
+```python
+# tests/api/test_settings.py
+with pytest.raises(RuntimeError) as error:
+    load_settings()
+assert name in str(error.value)
+```
+
+| What the code in the block does | Test |
+|---|---|
+| Raises `RuntimeError`, or a child class of it | Goes on after the block |
+| Raises something else, such as `ValueError` | Fails with that error |
+| Raises nothing | Fails: `DID NOT RAISE RuntimeError` |
+
+**`error` isn't the exception.** It's a small box around it, an `ExceptionInfo`:
+
+| | Gives |
+|---|---|
+| `error.value` | The exception object |
+| `str(error.value)` | Its message |
+| `error.type` | Its class |
+
+Read it **after** the block, when it's filled.
+
+**Three mistakes that keep a test green:**
+
+| Mistake | Why it's bad |
+|---|---|
+| An `assert` **inside** the block, after the failing line | It never runs. I put `assert 1 == 2` there, and the test passed |
+| `pytest.raises(Exception)` | Too wide. I misspelled the function's name, and the test passed because of the `NameError` |
+| Several calls in the block | You don't know which one failed |
+
+So: **one line** in the block, and the exact exception class.
+
+**Check the message in one step** with `match`:
+
+```python
+with pytest.raises(RuntimeError, match="DATABASE_URL"):
+    load_settings()
+```
+
+`match` is a regular expression, and it searches anywhere in the message. Brackets and dots have a special meaning there: `match="JWT_SECRET (now)"` didn't find the text `JWT_SECRET (now)`. Use `re.escape(...)` for such texts.
+
+**Jest comparison:** `expect(() => loadSettings()).toThrow("DATABASE_URL")`.
+
+**For an API route, you rarely need it.** FastAPI turns an `HTTPException` into a response, so the test checks `response.status_code`.
+
+**Interview Q:** *How do you test that a function raises an error?*
+
+With `pytest.raises` and the exact exception class. Only the failing call is in the block. After it, I check the message, so I know that it failed for the reason I expected.
+
+---
+
+### 11. `autouse` and `setenv`: test the settings without the real `.env`
+
+```python
+@pytest.fixture(autouse=True)
+def ignore_the_real_env_file(monkeypatch):
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+```
+
+**`autouse=True`** means: run for every test in this file, without being asked. No test has it as a parameter. In a `conftest.py`, it would run for every test in the folder.
+
+| | Normal fixture | `autouse` fixture |
+|---|---|---|
+| Runs for | Tests that name it | All tests in its place |
+| You see it in the test | Yes | **No** |
+| Good for | Values that the test uses | A safety rule that nobody may forget |
+
+**`monkeypatch` can change more than functions,** and it puts everything back after the test:
+
+| Method | Changes |
+|---|---|
+| `setattr(rag, "embed", fake)` | An attribute of a module or an object |
+| `setenv("JWT_SECRET", "x")` | An environment variable |
+| `delenv("JWT_SECRET")` | Removes it; a `KeyError` if it isn't there, except with `raising=False` |
+| `setitem(some_dict, "key", value)` | One entry of a dictionary |
+| `delitem(some_dict, "key")` | Removes the entry |
+
+**If `.env` is ignored, where does the 30 come from?** `test_the_test_settings_are_valid` expects `access_token_expire_minutes == 30`. The value was set by `tests/conftest.py`, directly in `os.environ`. `env_file=None` switches off only the **file**.
+
+**So why ignore the file at all?** The tempting answer is "my `.env` could say 60". But that can't happen: the environment variable wins. I tried it with such a file and without the fixture. The test for 30 still passed, but **three others failed**:
+
+| Test case | Without the fixture |
+|---|---|
+| `DATABASE_URL=""`, `JWT_SECRET=""`, `ACCESS_TOKEN_EXPIRE_MINUTES=""` | **Fail**: no error is raised |
+| `"0"` and `"soon"` | Pass |
+
+The settings use `env_ignore_empty=True`: an empty variable counts as **missing**. Pydantic then looks in the next place, the `.env` file, and finds a good value there. On a computer without `.env`, such as in CI, the same tests would pass. The fixture makes the result the same everywhere.
+
+**One function, five cases:**
+
+```python
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DATABASE_URL", ""),
+        ("JWT_SECRET", ""),
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", ""),
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", "0"),
+        ("ACCESS_TOKEN_EXPIRE_MINUTES", "soon"),
+    ],
+)
+def test_a_wrong_setting_is_named_and_no_value_is_shown(monkeypatch, name, value):
+```
+
+`name` and `value` come from the list, and `monkeypatch` is a fixture. pytest fills both by name.
+
+```mermaid
+flowchart TD
+    A["Run pytest"] --> B["Discover test_settings.py"]
+    B --> C["Prepare next test case"]
+    C --> D["Execute autouse fixture"]
+    D --> E["Disable .env file loading"]
+    E --> F{"Which test?"}
+    F --> G["Valid settings"] --> G1["Load settings"] --> G2["Check expiration equals 30"]
+    F --> H["Invalid settings<br/>5 separate cases"] --> H1["Set temporary environment variables"]
+    H1 --> H2["Call load_settings()"] --> H3["Expect RuntimeError"] --> H4["Check setting name and secret"]
+    F --> I["Hidden secret"] --> I1["Set temporary JWT secret"]
+    I1 --> I2["Get repr of settings"] --> I3["Check secret is hidden"]
+    G2 --> R["Record test result"]
+    H4 --> R
+    I3 --> R
+    R --> S["Restore monkeypatch changes"]
+    S --> M{"More tests?"}
+    M -->|Yes| C
+    M -->|No| N["Display test summary"]
+```
+
+**Interview Q:** *A test passes in CI but fails on your laptop. What do you check first?*
+
+What is different outside the code: a local `.env` file, environment variables, an old database file, versions, the time zone. A good test sets everything it depends on. Here, a fixture switches the local `.env` off.
+
+**Interview Q:** *When do you use `autouse=True`?*
+
+Rarely. For a rule that every test must follow, such as "never read the real `.env`" or "never call the network". For normal data, I name the fixture as a parameter, so a reader sees where it comes from.
+
+---
+
+### 12. Test that a secret doesn't leak
+
+An error message ends up in logs, in CI output and in monitoring tools. So the tests use a secret that's easy to find, and check that it's **not** there:
+
+```python
+monkeypatch.setenv("JWT_SECRET", "must-stay-hidden")
+monkeypatch.setenv(name, value)
+with pytest.raises(RuntimeError) as error:
+    load_settings()
+assert name in str(error.value)                     # says which setting is wrong
+assert "must-stay-hidden" not in str(error.value)   # but shows no secret
+```
+
+A second test checks the printed object: `assert "must-stay-hidden" not in repr(load_settings())`.
+
+**"Not in" is a weak check.** It also passes when the message is empty, or when the secret was never set. In the case `JWT_SECRET=""`, the second line replaces the fake secret, so nothing could leak there. The other assert, `name in ...`, makes sure that there is a real message.
+
+**These tests miss the most likely leak.** Python also prints the exception that came **before** (exception chaining). I moved the `raise` into the `except` block. All 7 tests still passed, but the log of a real start showed this:
+
+```text
+  Field required [type=missing, input_value={'jwt_secret': 'topsecret...en_expire_minutes': '5'}, ...
+During handling of the above exception, another exception occurred:
+RuntimeError: Check these settings in .env (see .env.example):
+DATABASE_URL: Field required
+```
+
+`str(error.value)` is only the last part. My first idea was to search the complete log for the fake secret. **That test passed too,** even with the mistake: Pydantic cuts long input in the middle, and in the tests the secret was in the part that was cut out. What works is to check that no old error is attached:
+
+```python
+# General example (not in my project yet)
+monkeypatch.delenv("DATABASE_URL")
+with pytest.raises(RuntimeError) as error:
+    load_settings()
+assert error.value.__context__ is None
+```
+
+This one passed with the project's code, and failed when I moved the `raise` into the `except` block.
+
+**Break the code on purpose, once.** Only then do you know that a new test can fail.
+
+**Interview Q:** *How do you test that your app doesn't log secrets?*
+
+I set a fake secret that is easy to search for, cause an error, and check that the message names the setting but doesn't contain the secret. I also check that no earlier exception is attached, because Python prints it in the log. Then I break the code once, to see that the test really fails.
+
+---
+
+### 13. What passing tests don't prove
 
 I broke the project in three ways and ran the tests:
 
