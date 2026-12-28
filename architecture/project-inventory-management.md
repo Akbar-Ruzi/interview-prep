@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026): one FastAPI app with users, suppliers, inventory, login and an AI knowledge base.
 > **Stack:** Python, FastAPI, SQLModel, TinyDB, Qdrant.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* architecture notes, which cover layers, coupling and cohesion, circular imports, folders by type or by feature, and KISS and YAGNI; the *Supplier Directory API* backend notes, which cover the data access layer; and this project's Python notes, which cover `__init__.py`, imports and Pydantic Settings.
-> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/` and `users/` folders with their repositories. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
+> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/`, `users/` and `auth/` folders. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
 
 ## Contents
 
@@ -14,8 +14,9 @@
 5. The repository pattern: one file per feature for the queries
 6. Which layer may import which
 7. The same structure doesn't mean the same code
-8. Keep the AI pipeline independent of the API
-9. Moving files safely, and the path that breaks silently
+8. `users/` and `auth/`: where to cut between two features
+9. Keep the AI pipeline independent of the API
+10. Moving files safely, and the path that breaks silently
 
 ---
 
@@ -376,7 +377,7 @@ Behaviour matters more. A feature doesn't need a model or a repository that has 
 |---|---|
 | Authenticate a user | Verify a password |
 | Decide who may log in | Hash a password |
-| Issue a token after the login | Encode and decode a JWT |
+| Issue a token after the login (planned; today the router does it) | Encode and decode a JWT |
 
 ```mermaid
 flowchart TD
@@ -395,9 +396,9 @@ flowchart TD
     M --> N["200 OK"]
 ```
 
-Two details that the diagram leaves out. The service only returns `None`, and the **router** turns it into the 401. And my code checks "does the user exist, and is the account active?" *before* it verifies the password.
+Three differences from my code. There's no `auth_service.login()` yet: the router calls `authenticate_user()` and then `create_access_token()` itself. The service only returns `None`, and the **router** turns it into the 401. And my code checks "does the user exist, and is the account active?" *before* it verifies the password.
 
-**Empty files, yes or no?** They make every feature look the same. But an empty file is also something to open and find useless. YAGNI says: create it when it has a job. A team can choose either, if the choice is the same everywhere.
+**Empty files, yes or no?** They make every feature look the same. But an empty file is also something to open and find useless. YAGNI says: create it when it has a job. A team can choose either, if the choice is the same everywhere. I chose the same files everywhere, and `auth_models.py` and `auth_repository.py` hold only a docstring: why the file is empty, and what could go there later. An empty file without a reason looks like a mistake.
 
 **Interview Q:** *When does consistency become over-engineering?*
 
@@ -405,7 +406,68 @@ When a layer exists only to look the same: a function that just calls another on
 
 ---
 
-### 8. Keep the AI pipeline independent of the API
+### 8. `users/` and `auth/`: where to cut between two features
+
+At first, `authenticate_user` was in `user_service.py`, and `Token` was in `user_schemas.py`. Both seem to be "about users". Now they have their own folder:
+
+```text
+services/api/auth/
+├── __init__.py          (new, empty)
+├── auth_schemas.py      (Token, from user_schemas.py)
+├── auth_service.py      (authenticate_user, from user_service.py)
+├── auth_models.py       (new, only a description)
+└── auth_repository.py   (new, only a description)
+```
+
+**Each folder answers one question:**
+
+| Folder | The question it answers |
+|---|---|
+| `users/` | **Who** has an account? Create a user, find a user |
+| `auth/` | **Can this person log in?** Check the email and password |
+
+So registration belongs to `users/`, although it handles a password: it creates an account.
+
+**How a login travels now:**
+
+```mermaid
+flowchart LR
+    A["routers/auth.py"] --> B["auth_service.py"]
+    B --> C["user_service.py"] --> D["user_repository.py"] --> E[("TinyDB")]
+    B --> F["core/security.py<br/>compares the password with the hash"]
+```
+
+I recorded the calls of three logins:
+
+| Login | Calls after `authenticate_user` | Answer |
+|---|---|---|
+| Correct | Find the user, compare the password, then the **router** creates the token | 200 |
+| Wrong password | Find the user, compare the password | 401 |
+| Unknown email | Find the user | 401 |
+
+The diagram doesn't show the last step of the first row: `routers/auth.py` calls `core/security.py` too, for the token.
+
+**The dependency goes only one way.** `auth/` imports `users/`, and `users/` doesn't know that `auth/` exists. I searched the imports to check it. That's a good test for a cut: if both folders need each other, the line is in the wrong place, or they are one feature.
+
+**`auth_service` asks `user_service`, not `user_repository`.** Then the rules for finding a user, such as ignoring spaces and capital letters in the email, stay in one place. A login with `" ZZ@example.com"` worked, without any code for it in `auth/`. In general: a feature uses another feature through its **service**. The repository is private.
+
+**Why does login have nothing to store?** The token is signed and sent to the client. The server keeps no copy. The price: it has no list of who is logged in. When the app needs refresh tokens or a login history, `auth_models.py` and `auth_repository.py` get their first real code.
+
+**A move must not change behaviour.** The same tests passed after it: 61 of 61. Only the imports are different.
+
+**Express comparison:** `modules/users/` and `modules/auth/`, where `auth.service.ts` imports `users.service.ts`. NestJS uses the same two modules in its own login guide.
+
+**Interview Q:** *Should registration be in the users module or in the auth module?*
+
+I put it in users, because it creates an account, and that's data the users module owns. Auth only answers whether someone may log in. Other teams put it in auth, because the pages belong together. More important than the choice is that the dependency goes one way: auth uses users.
+
+**Interview Q:** *Module A needs data from module B. How should it get it?*
+
+Through B's service, not through its repository or tables. Then B's rules always apply, and B can change how it stores the data. If B also needs A, I look at the cut again, because a circle means that the responsibilities are mixed.
+
+---
+
+### 9. Keep the AI pipeline independent of the API
 
 The project answers questions from company documents. That code, the **RAG pipeline**, is in `data/`, outside the API. The API only calls it:
 
@@ -461,7 +523,7 @@ In its own package, with no import from the web framework. The API has a thin se
 
 ---
 
-### 9. Moving files safely, and the path that breaks silently
+### 10. Moving files safely, and the path that breaks silently
 
 A **refactor** changes the structure and keeps the behaviour. So do it in small steps, with a check after each one:
 
