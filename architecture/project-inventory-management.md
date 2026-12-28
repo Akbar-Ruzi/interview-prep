@@ -390,7 +390,24 @@ flowchart LR
 | `DATABASE_URL`, `TINYDB_PATH`, `JWT_SECRET`, allowed origins | The API: `core/config.py` |
 | `LLM_MODEL`, `EMBEDDING_MODEL`, collection name, minimum score | The RAG pipeline: its own config |
 
-Both can still read the same `.env` file.
+Both can still read the same `.env` file:
+
+```mermaid
+flowchart TD
+    OS["Operating system environment"] --> CFG["config.py"]
+    ENV[".env file"] --> CFG
+    ENV --> RAG["RAG configuration"] --> AI["OpenAI and Qdrant"]
+    CFG --> V["Settings validation"] --> SET["Shared settings object"]
+    SET --> DB["database.py"]
+    SET --> JWT["JWT authentication"]
+    SET --> TOK["Token expiration logic"]
+    DB --> SB["Supabase PostgreSQL"]
+    DB --> T["TinyDB"]
+```
+
+Two things the diagram doesn't show. The RAG configuration also reads the operating system environment, and there, too, the environment wins over `.env`. And "JWT authentication" and "Token expiration logic" are both in `security.py`.
+
+**The independence goes only one way.** The pipeline runs without `JWT_SECRET` and `DATABASE_URL`. But the API doesn't start without `LLM_API_KEY`: `main.py` imports the knowledge router, the router imports the pipeline, and the pipeline creates its OpenAI client at the import. I tried it, and got `OpenAIError: Missing credentials`. So a missing AI key also stops the suppliers and the login. If that isn't wanted, create the client at the first question.
 
 **Interview Q:** *Where do you put AI code in a backend project?*
 

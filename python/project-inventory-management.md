@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, and the last two come from the settings in `config.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, and the last six come from the settings in `config.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -29,6 +29,10 @@
 20. `SupplyDelivery(**data, user_uuid=...)`: into the table object and back
 21. `raise ... from error`, `from None`, or outside `except`
 22. `str()` and `repr()`: for people and for developers
+23. `Settings()` without arguments: where the values come from
+24. `settings = load_settings()`: one object, made by the first import
+25. `error.errors()`: Pydantic's problems as a list
+26. What the settings check doesn't prove
 
 ---
 
@@ -1020,6 +1024,8 @@ settings = load_settings()             # runs once, at the first import
 
 `load_settings()` calls `Settings()` and turns Pydantic's error into a short message.
 
+**The two paths:** `.resolve()` makes the path absolute, and each `.parent` goes one step up: `config.py` → `core/` → `services/api/`. Two more steps lead to the project root, where `.env` is.
+
 `jwt_secret` is filled from `JWT_SECRET`: upper and lower case don't matter. A field without a default is **required**.
 
 ```mermaid
@@ -1220,3 +1226,219 @@ The last point surprises many people: `print([d])` shows `[datetime.date(2026, 1
 **Interview Q:** *What's the difference between `__str__` and `__repr__`?*
 
 `__str__` is the readable form for users, and `print` uses it. `__repr__` is the exact form for developers, and the console, logs and lists use it. If I write only one, it's `__repr__`, because `str()` falls back to it.
+
+---
+
+### 23. `Settings()` without arguments: where the values come from
+
+`database_url` is required, but the code calls `Settings()` with nothing in the brackets. With a normal Pydantic model, that's an error: `Field required`. It works because `Settings` inherits from **`BaseSettings`**. Its `__init__` collects the values first, and then runs the normal Pydantic check.
+
+1. It looks at the **field names** of the class: `database_url`, `jwt_secret` and so on.
+2. For each one, it looks for a variable with the same name. Upper and lower case don't matter, so `DATABASE_URL` fits `database_url`.
+3. It converts and checks the values: `"30"` becomes `30`.
+
+| | `BaseModel` | `BaseSettings` |
+|---|---|---|
+| Checks and converts values | Yes | Yes |
+| Values come from | The arguments | Arguments, environment, `.env` |
+| Unknown field, by default | Ignored | **Refused** |
+| Used for | Requests and responses | Configuration |
+
+**If a value is in several places, the first one in this list wins:**
+
+| Order | Place | My test |
+|---|---|---|
+| 1 | Argument: `Settings(access_token_expire_minutes=5)` | 5 |
+| 2 | Environment variable: 60 | 60, if there's no argument |
+| 3 | `.env` file: 30 | 30, if the first two are missing |
+| 4 | Default in the class | Only if nothing else is set |
+
+That's why the same code works everywhere: `.env` on my laptop, real environment variables on the server.
+
+**Why `extra="ignore"` is needed here.** The `.env` file also holds the keys of the AI part, such as `LLM_API_KEY`. Without this option, the app didn't start, and the message **showed the key**:
+
+```text
+llm_api_key
+  Extra inputs are not permitted [type=extra_forbidden, input_value='sk-abc', input_type=str]
+```
+
+Only unknown names in the **`.env` file** are refused. The environment always has many other variables, such as `PATH`, and Pydantic doesn't complain about them. The price of `"ignore"`: a typing mistake in the name of an optional setting, such as `TINYDB_PTH`, gives no message, and the default is used.
+
+**When the names differ:**
+
+```python
+# General example
+db: str = Field(validation_alias="DATABASE_URL")      # another name for one field
+model_config = SettingsConfigDict(env_prefix="API_")  # port is read from API_PORT
+```
+
+**Interview Q:** *How does `Settings()` know that `DATABASE_URL` belongs to `database_url`?*
+
+`BaseSettings` reads the field names of the class and looks for variables with the same names, in any case. It takes them from the arguments first, then from the environment, then from `.env`, then from the defaults. After that, it's a normal Pydantic check.
+
+---
+
+### 24. `settings = load_settings()`: one object, made by the first import
+
+Three names look alike:
+
+| Name | What it is |
+|---|---|
+| `Settings` | The class: which settings exist, and their rules |
+| `load_settings()` | The function: makes one object, or stops with a clear message |
+| `settings` | The object that the other files import |
+
+The last line of `config.py` isn't inside a function. So it runs when the file is **imported** for the first time:
+
+```mermaid
+flowchart TD
+    A["Start FastAPI application"] --> B["Import main.py"]
+    B --> C["A module imports settings"]
+    C --> D["Execute config.py"]
+    D --> E["Calculate API_DIR and REPO_ROOT"]
+    E --> F["Define Settings class"]
+    F --> G["Define load_settings function"]
+    G --> H["Execute settings = load_settings()"]
+    H --> I["Create Settings() instance"]
+    I --> J["Read environment variables and .env"]
+    J --> K["Apply defaults and convert types"]
+    K --> L{"Validation successful?"}
+    L -->|Yes| M["Return Settings object"] --> N["Share settings with other modules"] --> O["Continue API startup"]
+    L -->|No| Q["Catch ValidationError"] --> R["Extract field names and messages"] --> T["Raise RuntimeError"] --> U["Application startup fails"]
+```
+
+In this project, "a module" is `database.py`. It's the first import in `main.py` that needs the settings.
+
+**Everybody gets the same object.** Python runs a module once per process and keeps it in `sys.modules`. I checked it: `database.settings is security.settings` is `True`.
+
+**So a later change isn't seen:**
+
+```python
+os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "99"
+settings.access_token_expire_minutes          # 30: the old object
+load_settings().access_token_expire_minutes   # 99: a new object
+```
+
+Two results of this:
+- After a change in `.env`, restart the API.
+- In a test, `setenv` must come **before** the import, or the test calls `load_settings()` itself.
+
+**The other common way** is a function with a cache. It reads the settings at the first **call**, not at the import:
+
+```python
+# General example
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+```
+
+| | `settings = load_settings()` | `@lru_cache` function |
+|---|---|---|
+| A wrong setting is found | At the start | At the first call, maybe in a request |
+| Importing the file without a `.env` | Fails | Works |
+| Other settings in a test | Set the variables before the import | `dependency_overrides`, or `get_settings.cache_clear()` |
+
+This project needs the settings at the import anyway, because `database.py` creates the engine there.
+
+**JavaScript comparison:** `export const settings = loadSettings()` in a module. Node also runs a module once and shares the result.
+
+**Interview Q:** *Your settings are created at module level. How often is `.env` read?*
+
+Once per process, at the first import. Python keeps the module in `sys.modules`, so all files share one object. With four worker processes, it's read four times, once in each. A change needs a restart.
+
+---
+
+### 25. `error.errors()`: Pydantic's problems as a list
+
+A `ValidationError` holds **all** problems, not only the first. `errors()` returns them as a list of dictionaries. For an empty `DATABASE_URL`, an empty `JWT_SECRET` and `-10` minutes, I got three. This is the last one:
+
+```python
+{
+    "type": "greater_than",
+    "loc": ("access_token_expire_minutes",),
+    "msg": "Input should be greater than 0",
+    "input": "-10",
+    "ctx": {"gt": 0},
+    "url": "https://errors.pydantic.dev/...",
+}
+```
+
+| Key | Meaning | Safe to show? |
+|---|---|---|
+| `type` | A fixed name for the problem, good for code | Yes |
+| `loc` | Where: a tuple with the path to the field | Yes |
+| `msg` | The text for people | Yes, but a message from your own validator can contain anything |
+| `input` | What was sent | **No**: it can be a secret |
+
+For a **missing** field, `input` is the whole input, so it can hold the *other* secrets.
+
+**`config.py` builds one line per problem:**
+
+```python
+problems = [
+    f"{str(problem['loc'][0]).upper()}: {problem['msg']}"
+    for problem in error.errors()
+]
+"\n".join(problems)
+```
+
+```text
+("access_token_expire_minutes",)  →  [0]  →  .upper()  →  ACCESS_TOKEN_EXPIRE_MINUTES
+```
+
+`"\n".join(problems)` puts a line break between the texts. In JavaScript it's the other way round: `problems.join("\n")`. Python's version accepts only strings: a number in the list gives a `TypeError`.
+
+**Why is `loc` a tuple?** Because a field can be deep inside:
+
+| Problem | `loc` |
+|---|---|
+| A field of the model | `("jwt_secret",)` |
+| `sku` in the second item of a list | `("items", 1, "sku")` |
+| A rule for the whole model (`@model_validator`) | `()`, empty |
+
+The number in the second row is the reason for `str(...)`. And the last row is a trap: `loc[0]` on an empty tuple gives an `IndexError`. The project has no such rule today. With one, use `".".join(map(str, problem["loc"]))`, which works for all three.
+
+FastAPI's 422 answer is the same list, with `"body"`, `"path"` or `"query"` in front of `loc`.
+
+**Interview Q:** *How do you turn a Pydantic error into a message for users?*
+
+I loop over `error.errors()` and use only `loc` and `msg`. I leave out `input`, because it can contain passwords. The user sees all problems at once and can fix them in one go.
+
+---
+
+### 26. What the settings check doesn't prove
+
+`DATABASE_URL=hello` and `JWT_SECRET=123` **pass** the check. `SecretStr` only means "a text that is hidden when printed". I started the app with different mistakes to see where each one is found:
+
+| Mistake | Found by | When |
+|---|---|---|
+| `DATABASE_URL` missing or empty | `config.py` | At the import, with a clear message |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` is `0`, `-10` or `soon` | `config.py` | At the import, with a clear message |
+| `DATABASE_URL=hello` | `create_engine` in `database.py` | At the import: `Could not parse SQLAlchemy URL` |
+| Good URL, but the database doesn't answer | `create_all` in `lifespan` | At the start: `OperationalError` |
+| `JWT_SECRET=123` | **Nobody** | Never |
+
+The last one is the dangerous one, because everything seems to work. A short secret can be guessed, and then anybody can sign a token for any user.
+
+**Stricter rules, still hidden when printed:**
+
+```python
+# General example
+jwt_secret: SecretStr = Field(min_length=32)
+database_url: SecretStr
+
+@field_validator("database_url")
+@classmethod
+def must_be_postgres(cls, value: SecretStr) -> SecretStr:
+    if not value.get_secret_value().startswith("postgresql"):
+        raise ValueError("must start with postgresql")   # don't put the value in here
+    return value
+```
+
+**Careful with `PostgresDsn`.** This Pydantic type checks the format of the URL and refuses `hello`. But it isn't a secret type. Printing it showed the password: `PostgresDsn('postgresql://u:pw@localhost:5432/db')`.
+
+**Should the settings check also connect to the database?** Better not. Reading settings should be fast and work without a network, also in tests. The connection is checked at the start, or by a health check.
+
+**Interview Q:** *What does "fail fast" mean for configuration?*
+
+The app checks its settings when it starts and stops if one is wrong. So a bad deployment is seen at once, not by the first user. But a valid format isn't a working value: the database can still be down, and a secret can still be weak. The first needs a connection check, the second a minimum length.
