@@ -3,13 +3,15 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** TinyDB (users and suppliers), next to PostgreSQL with SQLModel (inventory).
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* TinyDB notes, which cover why a `Query` isn't tied to a table, how `==` builds a condition, and UUID vs `doc_id`; the *Supplier Directory API* TinyDB notes, which cover `doc_id` and `Document`; and this project's PostgreSQL notes, which cover sessions, `flush` and `commit`.
-> Snippets come from `services/api/users/user_repository.py`. Snippets marked **General example** aren't in the project. Every output shown was checked on a temporary database.
+> Snippets come from `user_repository.py`, `supplier_repository.py` and `core/database.py`. Snippets marked **General example** aren't in the project. Every output shown was checked on a temporary database.
 
 ## Contents
 
 1. `UserRecord.email`: why any field name works
 2. What `insert`, `get` and `search` give back
 3. Two repositories, two databases: TinyDB next to SQLModel
+4. One shared `db` for all repositories, and what threads do to the file
+5. A relative `TINYDB_PATH`: another start folder, another database
 
 ---
 
@@ -149,3 +151,102 @@ The way they're used: simple functions with clear names, and `None` when nothing
 **Interview Q:** *Can you swap the database just by rewriting the repository?*
 
 The queries, yes. But the rest often depends on more: who commits, which errors come back, and whether results are dictionaries or objects. In this project, moving the users to PostgreSQL would also change the service, which must then pass on a session and handle an `IntegrityError`.
+
+---
+
+### 4. One shared `db` for all repositories, and what threads do to the file
+
+```python
+# core/database.py
+db = TinyDB(settings.tinydb_path, indent=2)
+
+# users/user_repository.py
+users = db.table("users")
+
+# suppliers/supplier_repository.py
+suppliers = db.table("suppliers")
+```
+
+```mermaid
+flowchart TD
+    A["database.py"] --> B["db = TinyDB(...)"]
+    B --> C["user_repository.py"] --> E["users table"] --> G["healthcore.json"]
+    B --> D["supplier_repository.py"] --> F["suppliers table"] --> G
+```
+
+(In the project, the file is called `healthcore_db.json`.) `database.py` opens the file, and each repository takes its own table. Both really use the same object: `user_repository.db is supplier_repository.db` is `True`.
+
+**The tables are separate, but the file isn't.** Each write reads the whole file, changes it and writes all of it back. So a new user and a new supplier at the same moment can disturb each other.
+
+FastAPI runs normal `def` routes in several threads. I let 8 threads insert 50 documents each:
+
+| | Failed inserts | The file afterwards |
+|---|---|---|
+| No lock | Most of the 400 (`JSONDecodeError`) | **Broken: it can't be read any more** |
+| One `threading.Lock` around each insert | 0 | All 400 documents |
+
+This is much more traffic than a small internal app has. But the result isn't one lost row: it's the whole file, users and suppliers together.
+
+```python
+# General example (not in the project)
+db_lock = threading.Lock()
+
+def insert_user(data: dict) -> dict:
+    with db_lock:
+        users.insert(data)
+    return data
+```
+
+- **One lock for the file,** so it belongs in `core/database.py`. A lock for each repository wouldn't help, because both write the same file.
+- **Reads need it too:** a read in the middle of a write sees half a file.
+- **It works only inside one process.** With `uvicorn --workers 4`, each process has its own lock.
+
+**Why doesn't PostgreSQL have this problem?** Each request has its own session and connection, and the database server puts the writes in order. A file has no server that does this.
+
+**Interview Q:** *Why does the TinyDB client live for the whole app, but an SQLModel session for one request?*
+
+The TinyDB client has no transaction and no unsaved changes, so there's nothing to keep apart. A session has both, so sharing it would mix the work of two requests. But "can be shared" doesn't mean "thread-safe": for TinyDB I need a lock.
+
+---
+
+### 5. A relative `TINYDB_PATH`: another start folder, another database
+
+```python
+settings.tinydb_path.parent.mkdir(parents=True, exist_ok=True)
+db = TinyDB(settings.tinydb_path, indent=2)
+```
+
+With `TINYDB_PATH=data/db/healthcore.json`, Pydantic makes a `Path` object, but **not an absolute one**: `is_absolute()` is `False`. A relative path starts from the folder where the program was started.
+
+I started the same code from two folders and saved a user each time:
+
+| Started from | File used |
+|---|---|
+| The project root | `<project>/data/db/healthcore.json` |
+| Another folder | `<other folder>/data/db/healthcore.json`: new and **empty** |
+
+There was no error. `mkdir` creates the missing folders and TinyDB creates the file, so the app starts with no users. The default in `config.py` doesn't have this problem, because it's built from `__file__`.
+
+**Fix:** put the project root in front, in `config.py`:
+
+```python
+# General example (not in the project)
+@field_validator("tinydb_path")
+@classmethod
+def start_from_repo_root(cls, value: Path) -> Path:
+    return REPO_ROOT / value
+```
+
+An absolute path still works: `Path("/repo") / "/abs/x.json"` gives `/abs/x.json`, because an absolute right side wins.
+
+**What `mkdir` does in each case:**
+
+| Situation | Result |
+|---|---|
+| Without `mkdir`, the folder is missing | `TinyDB(...)` fails: `FileNotFoundError` |
+| The folder already exists | Nothing happens, because of `exist_ok=True` |
+| A **file** with this name is in the way | `FileExistsError`, also with `exist_ok=True` |
+
+**Interview Q:** *The app starts, but all data is gone. The database is a local file. What do you check first?*
+
+Which file it really opened: I print the absolute path with `.resolve()`. A relative path depends on the start folder, and code that creates missing files hides the mistake.

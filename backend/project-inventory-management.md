@@ -20,6 +20,7 @@
 11. `_get_supply_or_404`: a guard clause that turns `None` into a 404
 12. `POST /inventory/orders/outbound`: check everything, then save
 13. One list from two tables
+14. What runs once, and what runs for each request
 
 ---
 
@@ -1032,3 +1033,55 @@ No. An order is a fact from the past, and the current stock belongs to today. To
 **Interview Q:** *Two records in your list have the same id. Is that a bug?*
 
 Not here. The ids come from two tables. The list needs a type field, and the client must use both together as the key.
+
+---
+
+### 14. What runs once, and what runs for each request
+
+Code at the top level of a file runs at the first import. Code in a function runs when somebody calls it. In `config.py` and `database.py`, both kinds are close together:
+
+| Code | How often it runs |
+|---|---|
+| `settings = load_settings()` | Once per process |
+| `settings.tinydb_path.parent.mkdir(...)` | Once, at the import |
+| `db = TinyDB(...)` | Once, at the import |
+| `_database_url()` | Once, for the engine |
+| `engine = create_engine(...)` | Once, at the import |
+| `get_db()` | Once for each request that needs it |
+| `Session(engine)`, `yield session` | Once for each `get_db()` call |
+| Closing the session | When the request is finished |
+
+I sent three requests: **three sessions, one engine**. When a route asked for `Depends(get_db)` twice, it got the same session both times.
+
+**The simple rule:** expensive and shareable things are made once, such as the engine with its connections. Things with a state that belongs to one user are made for each request.
+
+**One request through all layers:**
+
+```mermaid
+sequenceDiagram
+    participant R as Router
+    participant G as get_db()
+    participant S as Service
+    participant P as Repository
+    participant D as PostgreSQL
+    R->>G: FastAPI resolves dependency
+    G->>G: Create session
+    G-->>R: Yield session
+    R->>S: get_supply(session, 5)
+    S->>P: get_supply(session, 5)
+    P->>D: Retrieve supply with ID 5
+    D-->>P: Supply record
+    P-->>S: MedicalSupply object
+    S-->>R: MedicalSupply object
+    R-->>R: Prepare HTTP response
+    R->>G: FastAPI finishes dependency
+    G->>G: Close session
+```
+
+The arrows between the router and `get_db()` are really made by FastAPI: the router never calls `get_db()`. And the session is passed down as an argument, so the service and the repository don't know where it comes from.
+
+**A typical mistake** is a value that should be new each time, but is made at the import. `created_at = datetime.now()` as a default in a class gives every row the start time of the server.
+
+**Interview Q:** *Which objects in a web app do you create once, and which for each request?*
+
+Once: settings, the database engine with its pool, HTTP clients. They're expensive to make and can be shared safely. For each request: the database session, the current user, the transaction. They belong to one caller, and sharing them would mix data between users.

@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026): one FastAPI app with users, suppliers, inventory, login and an AI knowledge base.
 > **Stack:** Python, FastAPI, SQLModel, TinyDB, Qdrant.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* architecture notes, which cover layers, coupling and cohesion, circular imports, folders by type or by feature, and KISS and YAGNI; the *Supplier Directory API* backend notes, which cover the data access layer; and this project's Python notes, which cover `__init__.py`, imports and Pydantic Settings.
-> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/`, `users/` and `auth/` folders. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
+> **Most of the plan in this file is now done:** `core/`, `inventory/`, `users/`, `auth/` and `suppliers/` exist. The `knowledge/` folder is still a plan. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
 
 ## Contents
 
@@ -176,10 +176,10 @@ Its name says nothing about its content, so unrelated functions collect there. I
 
 A **repository** is the layer that reads and saves the data of one feature. The rest of the app calls functions such as `insert_supplier()` and doesn't see the queries.
 
-It's the same idea as the data access layer, but split. Today `database.py` does three jobs:
+It's the same idea as the data access layer, but split. Before, `database.py` did three jobs:
 
 ```text
-database.py today                     After the split
+database.py before                    After the split
 
 connections (TinyDB, engine, get_db)  →  core/database.py
 insert_supplier, list_suppliers, ...  →  suppliers/supplier_repository.py
@@ -268,7 +268,17 @@ flowchart TD
 
 (The first three boxes were cut off in my source, so I filled them in from the code.)
 
-The rules that are now in the router move to the service: a new supplier gets a timestamp, a new rate renews it, and a delete only suspends the supplier. The 404 stays in the router, because it's HTTP.
+The rules moved from the router to the service: a new supplier gets a timestamp, a new rate renews it, and a delete only suspends the supplier. The 404 stays in the router, because it's HTTP.
+
+**What is left in `database.py`? Only connections:** the TinyDB client `db`, the `engine` and `get_db`. It doesn't know what a supplier or a supply is. Each file now answers one question:
+
+| Question | Responsible file |
+|---|---|
+| Where do configuration values come from? | `config.py` |
+| How do we connect to the databases? | `database.py` |
+| How do we retrieve and store data? | Repository |
+| What business rules should we apply? | Service |
+| How do we communicate with the frontend? | Router |
 
 **Who calls `commit()`? The service, not the repository.** One business action can need several writes, and only the service knows when all of them are done. I tested an action with two inserts, where the second one fails:
 
