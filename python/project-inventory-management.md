@@ -1,9 +1,9 @@
 # Python Interview Notes: Inventory Management
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
-> **Stack:** Python 3.12, SQLModel, FastAPI.
+> **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, and the last one is about the `Session` class. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, and the last four are about splitting the project into folders. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -22,6 +22,10 @@
 13. `|`, `&` and `or`: joining two sets of keys
 14. `list`: Python's array, and what `list[MedicalSupply]` means
 15. `Session`, `Session(engine)` and `session`: class, call and object
+16. Module, package and `__init__.py`
+17. What to write in `__init__.py`: nothing, or a short list of exports
+18. Three files called `models.py`: a later import replaces the earlier one
+19. Pydantic Settings: read and check `.env` in one class
 
 ---
 
@@ -863,3 +867,189 @@ The class is the definition: which data and methods the objects have. An instanc
 **Interview Q:** *What's the difference between a built-in function and a library method?*
 
 A built-in function, such as `len()`, comes with Python and needs no import. A library method belongs to a class from an installed package, and I call it on an object: `session.get(...)`.
+
+---
+
+### 16. Module, package and `__init__.py`
+
+- A **module** is one Python file: `user_models.py`.
+- A **package** is a folder of modules: `users/`.
+- **`__init__.py`** is a file that runs when its package is first imported. It makes the folder a **regular package**, and it can be empty. People say "dunder init", for *double underscore*.
+
+`from services.api.users.user_models import User` works through the path from left to right. Each `__init__.py` runs before Python goes one level deeper:
+
+```mermaid
+flowchart TD
+    A["services"] --> B["services/__init__.py"]
+    B --> C["api"] --> D["api/__init__.py"]
+    D --> E["users"] --> F["users/__init__.py"]
+    F --> G["user_models.py"]
+    G --> H["Import User class"]
+```
+
+(The first three boxes were cut off in my source, so I filled them in from the same pattern.)
+
+**What happens without it?** Since Python 3.3 the import usually still works. The folder is then a **namespace package**. My project is an example: `services/` and `services/api/` have no `__init__.py`, and the API runs. I looked at both kinds:
+
+| | With `__init__.py` | Without |
+|---|---|---|
+| Name | Regular package | Namespace package |
+| Import works | Yes | Yes, if Python can find the folder |
+| `services.__file__` | `.../services/__init__.py` | `None` |
+| Can run code or re-export names | Yes | No |
+| Can be spread over several folders | No | Yes: that's what it was made for |
+
+**So why add it?** It says "this folder is a package on purpose". Some tools need it: a build tool or a test runner may skip a folder without it, or find the wrong name. And each folder needs its **own** file: one in `services/` doesn't count for `services/api/`. Folders without Python code, such as `docs/`, need none.
+
+**Interview Q:** *Is `__init__.py` still required?*
+
+Not for the import itself, since Python 3.3. Without it, the folder is a namespace package. I still add an empty one to each package, because it's clear and some tools expect it.
+
+---
+
+### 17. What to write in `__init__.py`: nothing, or a short list of exports
+
+It has three uses:
+
+**1. Leave it empty.** This is enough for most projects.
+
+**2. Run code once.** I put a `print` in a package and imported three of its modules in one program. It printed **once**. Python remembers loaded modules in `sys.modules` and doesn't run them again.
+
+**3. Re-export names,** so that others can use a shorter import:
+
+```python
+# General example: users/__init__.py
+from .user_models import User
+from .user_schemas import UserRead
+from .user_service import get_user_by_id
+```
+
+```python
+# Without it
+from services.api.users.user_models import User
+from services.api.users.user_schemas import UserRead
+
+# With it
+from services.api.users import User, UserRead
+```
+
+**TypeScript comparison:** this is a **barrel file**: `index.ts` with `export { User } from "./userModels"`. The difference is that Python has a fixed moment for it: `__init__.py` **always** runs before any module of the package, even when you import `users.user_models` directly.
+
+**That is also the risk.** Each name in `__init__.py` loads its file, for everyone. This makes the start slower and can create a circular import. In my test, one re-export in `core/__init__.py` broke the import of `user_service.py`, which doesn't use that name at all.
+
+**Interview Q:** *Would you re-export names in `__init__.py`?*
+
+For a library, yes: users get short imports, and I can move files inside without breaking them. Inside an app, I keep it empty and import from the exact file. It's clear where a name comes from, and there are fewer circular imports.
+
+---
+
+### 18. Three files called `models.py`: a later import replaces the earlier one
+
+`import` creates a **variable**. A second import with the same name puts a new value into it:
+
+```python
+# General example
+from users import models
+from inventory import models
+from suppliers import models
+
+models.User     # AttributeError: module 'suppliers.models' has no attribute 'User'
+```
+
+There is no warning at the import line. Only the last module is left.
+
+| Solution | Code |
+|---|---|
+| Import the class (most common) | `from users.models import User` |
+| Give the module another name | `from users import models as user_models` |
+| Use unique file names | `from users import user_models` |
+
+**TypeScript comparison:** `import * as models` twice in one file is an error before the program runs. Python just replaces the first one. A linter such as Ruff can report it.
+
+**Relative imports.** Inside a package, a dot means "this package":
+
+```python
+from .user_models import User         # the same folder
+from ..core.database import users     # one folder up, then core/
+```
+
+They're short, and still work when the whole package gets a new name. But the file must be loaded **as part of its package**. I started one directly:
+
+| Command | Result |
+|---|---|
+| `python pk/users/rel.py` | `ImportError: attempted relative import with no known parent package` |
+| `python -m pk.users.rel` | Works |
+
+**Interview Q:** *What does "attempted relative import with no known parent package" mean?*
+
+The file was started directly, so Python treats it as a single script and doesn't know its package. I run it with `python -m package.module` from the project root, or use an absolute import.
+
+---
+
+### 19. Pydantic Settings: read and check `.env` in one class
+
+`os.getenv` returns text or `None`, so each setting needs its own check. **`BaseSettings`** does it for all of them: it reads the environment and `.env`, converts the types and checks the limits. It's in its own package, `pydantic-settings`.
+
+```python
+# General example: the plan for core/config.py
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",                # .env may hold other names too
+        hide_input_in_errors=True,     # never print the values in an error
+    )
+
+    database_url: SecretStr
+    jwt_secret: SecretStr = Field(min_length=32)
+    access_token_expire_minutes: int = Field(default=30, gt=0)
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+
+settings = Settings()                  # runs once, at the first import
+```
+
+`jwt_secret` is filled from `JWT_SECRET`: upper and lower case don't matter. A field without a default is **required**.
+
+```mermaid
+flowchart LR
+    A["Environment variables"] -->|first choice| S["Settings()"]
+    B[".env file"] -->|second| S
+    C["Default in the class"] -->|last| S
+    S --> D{"All valid?"}
+    D -->|Yes| E["The app starts"]
+    D -->|No| F["ValidationError:<br/>the app doesn't start"]
+```
+
+**It fails at the start.** A missing `DATABASE_URL` stops the app when it's deployed, not at the first request. And all wrong settings are listed in one message.
+
+**`SecretStr` hides a value when it's printed:**
+
+```python
+print(settings.jwt_secret)                       # **********
+settings.jwt_secret.get_secret_value()           # the real value
+```
+
+**Four traps I found by testing:**
+
+| Trap | What happened | Fix |
+|---|---|---|
+| Empty `JWT_SECRET=` | Accepted: an empty text is still a text | `Field(min_length=32)` |
+| Another setting is wrong or missing | The error showed the secret: `input_value={'jwt_secret': 'topsecret...` | `hide_input_in_errors=True` |
+| `CORS_ORIGINS=http://a,http://b` | `SettingsError`: a list must be JSON | `CORS_ORIGINS=["http://a","http://b"]` |
+| App started from another folder | `.env` not found, all required fields missing | Start from the project root, or build the path from `__file__` |
+
+The second one surprised me. `SecretStr` protects the finished object, but the error is created before that, from the raw text. Such an error usually ends up in a log.
+
+**TypeScript comparison:** like checking `process.env` with a Zod schema at startup.
+
+**Interview Q:** *How do you manage configuration in a Python API?*
+
+One settings class with Pydantic Settings, filled from environment variables. It checks types and required values when the app starts, so a wrong deployment fails at once. Secrets are `SecretStr`, and the real values are never in Git.
+
+**Interview Q:** *Does `SecretStr` encrypt the secret?*
+
+No. It only hides the value when the object is printed or logged. The real text is in memory, and `get_secret_value()` returns it. It protects from accidents, not from an attacker.
