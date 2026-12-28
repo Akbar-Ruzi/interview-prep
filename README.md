@@ -1,6 +1,6 @@
 # Interview Prep
 
-Personal interview prep notes: key concepts in TypeScript, React, Next.js, Python, AI, backend, software architecture and system design, authentication, and databases. Each concept comes with a definition, real code, and likely interview questions.
+Personal interview prep notes: key concepts in TypeScript, React, Next.js, Python, AI, backend, software architecture and system design, authentication, databases, and testing. Each concept comes with a definition, real code, and likely interview questions.
 
 ## Subjects
 
@@ -16,6 +16,7 @@ Within each subject, files are listed oldest first.
 | Git | [Fast-forward and `--ff-only`, moving a commit between branches, deleting branches, a follow-up PR from a merged branch (Supplier Directory API)](git/project-supplier-directory-api.md)<br>[Staging area, what each `git diff` compares, `git diff --cached --name-only` (Securing the API)](git/project-securing-api.md) |
 | AI | [AI agent infrastructure: memory bank, AGENTS.md, rules, skills (HealthCore AI-driven Engineering)](ai/project-healthcore-ai-driven-engineering.md)<br>[RAG: indexing and retrieval, embeddings, minimum score, changing the embedding model, stable ids and old chunks, naming functions that delete (RAG Knowledge Base)](ai/project-rag-knowledge-base.md) |
 | Databases | [MongoDB and Mongoose (StackMeet)](databases/project-stackmeet-mongodb.md)<br>[TinyDB basics and seeders (course: Storing Data in Light Databases)](databases/course-storing-data-in-light-databases-tinydb.md)<br>[TinyDB in SQL terms, `doc_id`, list queries, optional filters (Supplier Directory API)](databases/project-supplier-directory-api-tinydb.md)<br>[A `Query` is not tied to a table, how `==` builds a condition, UUID vs `doc_id`, one-to-one relationships, orphaned records without transactions (Securing the API)](databases/project-securing-api-tinydb.md)<br>[ORM, SQLAlchemy vs SQLModel, change tracking, engine vs session, `select` vs `exec`, `session.get()` and the identity map, `flush` vs `commit` vs `refresh`, `None` vs `NULL` ids, unique vs index, foreign key vs reference, `TIMESTAMPTZ`, `CHECK`, `create_all` vs migrations, calculated stock, `GROUP BY`, `WHERE` vs `HAVING`, `SUM` traps, N+1 queries, row locks, what Supabase is, drivers and poolers, `pool_pre_ping`, Row Level Security (Inventory Management)](databases/project-inventory-management-postgresql.md) |
+| Testing | [Unit vs integration tests, pytest for Jest users, `conftest.py`, SQLite vs PostgreSQL in tests, fixtures step by step, scopes, factory fixtures, tests that fail for the right reason, `monkeypatch`, a fake LLM, what tests don't prove, RAG evaluation (Inventory Management)](testing/project-inventory-management.md) |
 | Data Engineering | [Telemetry design (HealthCore Telemetry Plan)](data-engineering/project-healthcore-telemetry-plan.md) |
 | Issues and fixes | [Real bugs, their causes and fixes (StackMeet)](issues/project-stackmeet.md) |
 
@@ -32,6 +33,7 @@ The folders are subjects, not libraries. This is where to find one library or fr
 | `Depends` and dependency injection, dependencies with their own dependency, service layer and errors, form login, testing protected routes | [backend: Securing the API](backend/project-securing-api.md) |
 | `get_db` with `yield`, `lifespan`, app startup, the life of a request, router vs route dependencies, one session through all layers, a 404 helper | [backend: Inventory Management](backend/project-inventory-management.md) |
 | Central `routers/` folder or a router per feature, `core/dependencies.py` | [architecture: Inventory Management](architecture/project-inventory-management.md) |
+| Testing an API with `TestClient`, a temporary database, pytest fixtures | [testing: Inventory Management](testing/project-inventory-management.md) |
 | `@asynccontextmanager`, the function behind `lifespan` | [python: Inventory Management](python/project-inventory-management.md) |
 
 ### Pydantic
