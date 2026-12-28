@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes. The service, `inventory_service.py`, saves supplies and calculates the stock. The order routes follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes and the inbound route. The service, `inventory_service.py`, saves supplies and deliveries and calculates the stock. The outbound route and the order list follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -17,8 +17,9 @@
 8. The login check on the router, and the user in the route
 9. Table model or schema: `table=True` doesn't validate
 10. `POST /inventory/orders/inbound`: three inputs become one row
-11. `POST /inventory/orders/outbound`: check everything, then save
-12. One list from two tables
+11. `_get_supply_or_404`: a guard clause that turns `None` into a 404
+12. `POST /inventory/orders/outbound`: check everything, then save
+13. One list from two tables
 
 ---
 
@@ -531,8 +532,8 @@ router = APIRouter(
 `GET /inventory/products` only needs the check. `POST /inventory/orders/inbound` must save `user_uuid`, so it needs the user too:
 
 ```python
-@router.post("/orders/inbound")          # planned, simplified
-def log_delivery(user: Annotated[User, Depends(get_current_user)]):
+@router.post("/orders/inbound")          # simplified
+def create_inbound_order(user: Annotated[User, Depends(get_current_user)]):
     ...                                  # user.id is available here
 ```
 
@@ -702,14 +703,29 @@ Table models don't validate when they're created, and the table and the API need
 Recording a delivery needs three things: **what** (the body), **who** (the user) and **where to save it** (the session). FastAPI prepares all three before the route runs:
 
 ```python
-# inventory_service.py (this function is planned, and simplified: the check that the supply exists is left out)
-def create_delivery(session: Session, data: SupplyDeliveryCreate, user: User) -> SupplyDelivery:
-    delivery = SupplyDelivery(**data.model_dump(), user_uuid=user.id)
+# routers/inventory.py
+@router.post("/orders/inbound", status_code=status.HTTP_201_CREATED)
+def create_inbound_order(
+    data: SupplyDeliveryCreate, session: DbSession, user: CurrentUser
+) -> SupplyDeliveryRead:
+    """Record a delivery, which raises the stock. 404 if the supply does not exist."""
+    _get_supply_or_404(session, data.supply_id)
+    # The user id comes from the login token, never from the request body.
+    delivery = inventory_service.create_delivery(session, data, user_uuid=user.id)
+    return SupplyDeliveryRead.model_validate(delivery)
+
+
+# inventory_service.py
+def create_delivery(session: Session, data: SupplyDeliveryCreate, user_uuid: str) -> SupplyDelivery:
+    """Save a delivery, with the user who recorded it. The supply must exist."""
+    delivery = SupplyDelivery(**data.model_dump(mode="json"), user_uuid=user_uuid)
     session.add(delivery)
     session.commit()
     session.refresh(delivery)
     return delivery
 ```
+
+The service gets only the user's **id**, not the whole `User`. It doesn't need more, and a test can pass any text.
 
 ```mermaid
 flowchart TD
@@ -805,7 +821,95 @@ FastAPI checks the token and loads the user, opens a session and validates the b
 
 ---
 
-### 11. `POST /inventory/orders/outbound`: check everything, then save
+### 11. `_get_supply_or_404`: a guard clause that turns `None` into a 404
+
+A **guard clause** is a check at the top of a function that stops it early when something is wrong. The code below it can then trust that everything is fine.
+
+```python
+# routers/inventory.py
+def _get_supply_or_404(session: Session, supply_id: int) -> MedicalSupply:
+    """Return the supply, or stop the request with 404 if the id does not exist."""
+    supply = inventory_service.get_supply(session, supply_id)
+    if supply is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supply not found")
+    return supply
+```
+
+**Compare the two return types:**
+
+| Function | Returns | If the supply is missing |
+|---|---|---|
+| `inventory_service.get_supply` | `MedicalSupply \| None` | `None`: the caller must check |
+| `_get_supply_or_404` | `MedicalSupply` | It raises, so nothing is returned |
+
+So after `_get_supply_or_404`, no route needs another `if`. The type checker knows it too.
+
+**Two routes use it in two ways:**
+
+```python
+supply = _get_supply_or_404(session, supply_id)     # GET one product: needs the supply
+_get_supply_or_404(session, data.supply_id)         # POST a delivery: needs only the check
+```
+
+The second call ignores the returned object. That looks like a mistake, but it isn't: if the supply is missing, the exception stops the route at this line.
+
+**Why is it in the router, not in the service?** A 404 is HTTP. The service only says "there is none". A script that uses the same service can then decide on its own what to do.
+
+**The whole way of a delivery, with every exit:**
+
+```mermaid
+flowchart TD
+    A["POST /inventory/orders/inbound"] --> B["FastAPI"]
+    B --> C["Resolve authentication"]
+    C --> D{"Valid user?"}
+    D -->|No| D1["401 Unauthorized"]
+    D -->|Yes| E["Provide database session"]
+    E --> F["Validate request body"]
+    F --> G{"Valid data?"}
+    G -->|No| G1["422 Validation Error"]
+    G -->|Yes| H["create_inbound_order()"]
+    H --> I["_get_supply_or_404()"]
+    I --> J["inventory_service.get_supply()"]
+    J --> K{"Supply exists?"}
+    K -->|No| K1["404 Supply not found"]
+    K -->|Yes| L["inventory_service.create_delivery()"]
+    L --> M["Construct SupplyDelivery object"]
+    M --> N["session.add()"] --> O["session.commit()"]
+    O --> P[("Supabase PostgreSQL")]
+    P --> Q["session.refresh()"]
+    Q --> R["Return SupplyDelivery"]
+    R --> S["SupplyDeliveryRead.model_validate()"]
+    S --> T["201 Created and JSON response"]
+    T --> U["Session cleanup"]
+```
+
+I sent these requests to the real route, on a temporary database, and logged the SQL:
+
+| Request | Answer | SQL sent |
+|---|---|---|
+| No token, empty body | 401 | None |
+| No `vendor_name` | 422 | None |
+| Supply 999 **and** quantity 0 | 422 | None |
+| Supply 999 | 404 | One `SELECT` |
+| Correct | 201 | `SELECT`, `INSERT`, `SELECT` (the refresh) |
+
+The cheap checks come first, and the database is asked only when the body is valid.
+
+**Isn't the foreign key enough?** I removed the guard and sent supply 999 again. PostgreSQL refused the row, so the data stayed correct. But the client got a **500 Internal Server Error** with no explanation. The guard gives a clear answer, and the foreign key protects the data.
+
+**Express comparison:** a helper that throws `new NotFoundError()`, and an error middleware that turns it into a 404. In TypeScript, the type also changes from `Supply | null` to `Supply`.
+
+**Interview Q:** *What is a guard clause?*
+
+A check at the start of a function that returns or raises early. The normal case then follows without nested `if` blocks. In my API, one helper raises a 404, so every route after it works with a supply that exists.
+
+**Interview Q:** *You check that the row exists, and you have a foreign key. Isn't that double work?*
+
+They do different jobs. The check gives the client a clear 404. The foreign key is the guarantee: it also works when code forgets the check, or when the row is deleted between the check and the insert.
+
+---
+
+### 12. `POST /inventory/orders/outbound`: check everything, then save
 
 ```python
 @router.post("/orders/outbound", response_model=SupplyConsumptionRead, status_code=201)
@@ -872,7 +976,7 @@ From the verified token, through `get_current_user`. If the client could send it
 
 ---
 
-### 12. One list from two tables
+### 13. One list from two tables
 
 `GET /inventory/orders` shows deliveries and consumptions together, but they're in two tables with different fields. The output schema covers both:
 

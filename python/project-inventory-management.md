@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, and the last four are about splitting the project into folders. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, and the last one is about saving a delivery. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -26,6 +26,7 @@
 17. What to write in `__init__.py`: nothing, or a short list of exports
 18. Three files called `models.py`: a later import replaces the earlier one
 19. Pydantic Settings: read and check `.env` in one class
+20. `SupplyDelivery(**data, user_uuid=...)`: into the table object and back
 
 ---
 
@@ -1053,3 +1054,76 @@ One settings class with Pydantic Settings, filled from environment variables. It
 **Interview Q:** *Does `SecretStr` encrypt the secret?*
 
 No. It only hides the value when the object is printed or logged. The real text is in memory, and `get_secret_value()` returns it. It protects from accidents, not from an attacker.
+
+---
+
+### 20. `SupplyDelivery(**data, user_uuid=...)`: into the table object and back
+
+A delivery changes its class three times: request schema, table object, response schema. Two short lines do it.
+
+**In: schema to table object**
+
+```python
+# inventory_service.py
+delivery = SupplyDelivery(**data.model_dump(mode="json"), user_uuid=user_uuid)
+```
+
+`model_dump` makes a dictionary, and `**` turns each key into a **keyword argument**. `user_uuid` is added next to them. It's the same as:
+
+```python
+SupplyDelivery(supply_id=1, quantity=100, vendor_name="MedCo", clinic_id=3, user_uuid="e65e...")
+```
+
+In `user_uuid=user_uuid`, the left side is the parameter's name, and the right side is the value.
+
+**Out: table object to schema**
+
+```python
+# routers/inventory.py
+return SupplyDeliveryRead.model_validate(delivery)
+```
+
+```mermaid
+flowchart TD
+    A["Frontend JSON request"] --> B["SupplyDeliveryCreate"]
+    B --> C["model_dump(mode='json')"]
+    C --> D["Python dictionary"]
+    D --> E["Dictionary unpacking **"]
+    E --> F["SupplyDelivery"]
+    U["Authenticated user ID"] --> F
+    F --> G["Database session"]
+    G --> H[("Supabase PostgreSQL")]
+    H --> I["Refreshed SupplyDelivery object"]
+    I --> J["SupplyDeliveryRead.model_validate()"]
+    J --> K["SupplyDeliveryRead"]
+    K --> L["Frontend JSON response"]
+```
+
+**The same key twice: an error in a call, no error in a dictionary**
+
+| Code, when `data` already has a `quantity` | Result |
+|---|---|
+| `{**data, "quantity": 5}` | `5`: the later one wins, like `{ ...data, quantity: 5 }` in JavaScript |
+| `SupplyDelivery(**data, quantity=5)` | `TypeError: ... got multiple values for keyword argument 'quantity'` |
+
+The error is useful here. If someone adds `user_uuid` to the request schema by mistake, the server fails loudly and doesn't pick one of the two values.
+
+**`model_validate(delivery)` or `SupplyDeliveryRead(**delivery.model_dump())`?** After a `refresh`, both gave the same result in my test. The project uses both, for a reason:
+
+| | `Read.model_validate(obj)` | `Read(**obj.model_dump(), extra=...)` |
+|---|---|---|
+| Reads | The attributes of the object | A dictionary made from it |
+| Needs `from_attributes=True` | Yes | No |
+| Can add a value that isn't in the table | No | **Yes** |
+| Used for | A delivery: every field is in the table | A supply: `current_stock` is calculated |
+| After `commit()` without `refresh()` | Works: reading an attribute loads the row again | Fails: `model_dump()` gives `{}`, so every field is missing |
+
+So: `model_validate` when the object has everything, and `**` when I need to add something.
+
+**Interview Q:** *Why `model_validate(delivery)` for a delivery, but `**supply.model_dump()` for a supply?*
+
+A delivery has all the fields of its response schema, so Pydantic can read them from the object. The supply's response also needs `current_stock`, which isn't a column. With `**`, I can pass it as one more argument.
+
+**Interview Q:** *What happens if you pass the same keyword argument twice, once through `**`?*
+
+Python raises a `TypeError`. In a dictionary, the later value wins without a word. So a call is safer when the values must not overwrite each other.
