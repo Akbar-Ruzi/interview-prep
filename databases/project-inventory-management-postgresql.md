@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/database.py`. The three tables are written in `services/api/inventory_models.py`. The supply queries and the stock calculation are written in `services/api/inventory_service.py`. The order queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/core/database.py`. The three tables are written in `services/api/inventory/inventory_models.py`. The queries are written in `inventory_repository.py`, and the stock calculation and every `commit()` in `inventory_service.py`. The order queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -15,33 +15,35 @@
 4. `select` builds, `exec` runs, `all` collects
 5. `session.get()`: one row by its primary key, and the session's memory
 6. `add`, `flush`, `commit`, `refresh`: what happens at each step
+7. All or nothing: two inserts in one transaction, and what a failed one leaves behind
+8. `order_by`: without it, the order isn't promised
 
 **Columns, keys and rules**
 
-7. `None` in Python, `NULL` in the database: where does the id come from?
-8. `unique=True` and `index=True`: does `sku` need both?
-9. A foreign key is a reference that the database checks
-10. `created_at`: a time needs its time zone
-11. `CHECK`: the database refuses bad values too
-12. `create_all` only creates missing tables
+9. `None` in Python, `NULL` in the database: where does the id come from?
+10. `unique=True` and `index=True`: does `sku` need both?
+11. A foreign key is a reference that the database checks
+12. `created_at`: a time needs its time zone
+13. `CHECK`: the database refuses bad values too
+14. `create_all` only creates missing tables
 
 **Calculating stock**
 
-13. Calculate the stock, don't store it
-14. `GROUP BY`: one total per supply, with an optional filter
-15. Two traps with `SUM`: no rows, and joined rows
-16. The N+1 query problem
+15. Calculate the stock, don't store it
+16. `GROUP BY`: one total per supply, with an optional filter
+17. Two traps with `SUM`: no rows, and joined rows
+18. The N+1 query problem
 
 **Several users at once**
 
-17. Two people take the last units: a transaction isn't enough
+19. Two people take the last units: a transaction isn't enough
 
 **Connecting to a hosted database**
 
-18. What is Supabase, and who does what?
-19. The connection string, the driver and the pooler
-20. The engine connects late, and `pool_pre_ping` replaces dead connections
-21. Supabase's second door: the Data API
+20. What is Supabase, and who does what?
+21. The connection string, the driver and the pooler
+22. The engine connects late, and `pool_pre_ping` replaces dead connections
+23. Supabase's second door: the Data API
 
 ---
 
@@ -307,6 +309,7 @@ flowchart TD
 | `.all()` | A list | `[]` | All of them |
 | `.first()` | One object | `None` | The first one |
 | `.one()` | One object | `NoResultFound` error | `MultipleResultsFound` error |
+| `.one_or_none()` | One object | `None` | `MultipleResultsFound` error |
 | `session.get(MedicalSupply, 1)` | The row with this primary key | `None` | Not possible |
 
 **A result can be read only once.** A second `.all()` on the same result gave `[]`.
@@ -326,7 +329,7 @@ Not by itself. `select` only describes the query, so I can add filters or a limi
 ### 5. `session.get()`: one row by its primary key, and the session's memory
 
 ```python
-# inventory_service.py
+# inventory_repository.py
 def get_supply(session: Session, supply_id: int) -> MedicalSupply | None:
     """One supply, or None if the id does not exist."""
     return session.get(MedicalSupply, supply_id)
@@ -387,10 +390,12 @@ The session's memory of the objects it has loaded, by table and primary key. Loa
 ### 6. `add`, `flush`, `commit`, `refresh`: what happens at each step
 
 ```python
-# inventory_service.py (shortened: the check for a duplicate sku is left out)
+# The steps in one function. In the project, add and flush are in
+# inventory_repository.py, commit and refresh in inventory_service.py.
 def create_supply(session: Session, data: MedicalSupplyCreate) -> MedicalSupply:
     supply = MedicalSupply(**data.model_dump(mode="json"))
     session.add(supply)
+    session.flush()
     session.commit()
     session.refresh(supply)
     return supply
@@ -416,9 +421,9 @@ flowchart TD
     D --> F["session.refresh<br/>SELECT, the object is filled again"]
 ```
 
-**Why does the project never call `flush()`?** `commit()` does it first, by itself. With only `add` and `commit`, the log showed `INSERT` and then `COMMIT`.
+**Is `flush()` needed before `commit()`?** Not for saving: `commit()` does it first, by itself. With only `add` and `commit`, the log showed `INSERT` and then `COMMIT`.
 
-**When do I call `flush()` myself?** When I need the new id **before** the commit. General example: a supply and its first delivery, both or neither:
+**When do I call `flush()` myself?** In two cases. In the project, the repository calls it, so that the `INSERT` and its errors happen there, while the service decides about the commit. And I need it when I use the new id **before** the commit. General example: a supply and its first delivery, both or neither:
 
 ```python
 session.add(supply)
@@ -471,9 +476,113 @@ After a commit, SQLAlchemy marks the object's values as expired. `refresh` loads
 
 ---
 
+### 7. All or nothing: two inserts in one transaction, and what a failed one leaves behind
+
+A new supply and its first delivery belong together: both are saved, or neither. This rule is **atomicity**, the A in **ACID**:
+
+| Letter | Promise |
+|---|---|
+| **A**tomicity | All writes of a transaction are saved, or none |
+| **C**onsistency | The rules of the database (keys, `UNIQUE`, `CHECK`) are true after it |
+| **I**solation | Transactions at the same time disturb each other only as much as the isolation level allows |
+| **D**urability | After the commit, the data survives a crash |
+
+```python
+# General example with the project's repository functions
+def create_supply_with_delivery(session, supply, quantity):
+    try:
+        inventory_repository.insert_supply(session, supply)        # flush: supply.id exists now
+        delivery = SupplyDelivery(supply_id=supply.id, quantity=quantity, ...)
+        inventory_repository.insert_delivery(session, delivery)
+        session.commit()                                           # one commit for both
+    except Exception:
+        session.rollback()
+        raise                                                      # don't hide the error
+```
+
+```mermaid
+flowchart TD
+    A["Insert supply"] --> B["Flush and obtain supply ID"]
+    B --> C["Insert delivery"]
+    C --> D["Flush delivery"]
+    D --> E{"Both successful?"}
+    E -->|Yes| F["Commit both operations"]
+    E -->|No| G["Rollback both operations"]
+    A -->|Error| G
+    B -->|Error| G
+    C -->|Error| G
+    D -->|Error| G
+```
+
+(The top of this diagram was cut off in my source. There was one more box before "Insert supply".) In the code, the question "Both successful?" isn't an `if`. An error jumps straight to `except`.
+
+I tried it with a delivery for a supply that doesn't exist. The first insert had worked and had id 3. After the error, **neither** row was in the database.
+
+**What if nobody calls `rollback()`?** Two cases:
+
+| After a failed `flush()` | Result |
+|---|---|
+| The session is closed, for example at the end of `with Session(engine)` | It's rolled back by itself |
+| The **same session** is used again | `PendingRollbackError`, even for a simple `SELECT` |
+
+That's why `create_supply` calls `session.rollback()` before it raises `DuplicateSkuError`: the session is usable again.
+
+**An id is never given back.** The failed insert had taken id 3, and a duplicate `sku` had taken id 4. The next supply got **5**. So gaps in the ids are normal, and `max(id)` isn't the number of rows.
+
+**Keep the first part, although the second fails?** A **savepoint** undoes only a part of the transaction:
+
+```python
+# General example
+insert_supply(session, first)
+try:
+    with session.begin_nested():          # SAVEPOINT
+        insert_supply(session, second)    # duplicate sku
+except IntegrityError:
+    pass                                  # only the second one is undone
+session.commit()                          # the first one is saved
+```
+
+**Interview Q:** *`flush()` already inserts the row and gives me the id. Why do I still need `commit()`?*
+
+After `flush()`, the row exists only inside my open transaction. Other connections can't see it, and it disappears if the session closes. `commit()` makes it permanent and visible to everybody.
+
+**Interview Q:** *What does ACID mean?*
+
+Atomicity: all or nothing. Consistency: the database's rules are always kept. Isolation: transactions at the same time don't disturb each other, up to the chosen level. Durability: what is committed survives a crash.
+
+---
+
+### 8. `order_by`: without it, the order isn't promised
+
+```python
+# inventory_repository.py
+query = select(MedicalSupply)
+query = query.order_by(MedicalSupply.id)
+```
+
+| Code | SQL |
+|---|---|
+| `.order_by(MedicalSupply.id)` | `ORDER BY id`: 1, 2, 3 |
+| `.order_by(MedicalSupply.id.desc())` | `ORDER BY id DESC`: 3, 2, 1 |
+| `.order_by(MedicalSupply.category, MedicalSupply.name)` | By category, then by name inside each category |
+
+**Without `order_by`, it often looks right, until a row changes.** I had the supplies 1, 2, 5 and 7, and changed the name of supply 1. The same `select` then returned **2, 5, 7, 1**. PostgreSQL writes a new version of a changed row, often in another place, and reads the rows as they lie there. A test with fresh data doesn't show this mistake.
+
+**`order_by` returns a new query,** like `where`. Without `query =`, the sorting was missing, with no error.
+
+**Is the lowest id the oldest?** Almost always, because ids are counted up. But an id is taken at the `INSERT`, not at the commit, so two requests at the same moment can be saved in the other order. If the time matters, sort by `created_at` and then by `id`. `MedicalSupply` has no `created_at`, so there the id is the best choice.
+
+**JavaScript comparison:** `array.sort()` changes the array itself. `order_by` changes nothing, and the database does the sorting.
+
+**Interview Q:** *Your list has the right order without `ORDER BY`. Why add it?*
+
+SQL promises no order without it. An update, an index or a parallel scan can change the order at any time. With pages (`LIMIT` and `OFFSET`), rows could then appear twice or be missing. I sort by a unique column, or add the id at the end.
+
+---
+
 ## Columns, keys and rules
 
-### 7. `None` in Python, `NULL` in the database: where does the id come from?
+### 9. `None` in Python, `NULL` in the database: where does the id come from?
 
 ```python
 id: int | None = Field(default=None, primary_key=True)
@@ -537,7 +646,7 @@ Not necessarily. The counter also moves when an insert is cancelled or fails. Id
 
 ---
 
-### 8. `unique=True` and `index=True`: does `sku` need both?
+### 10. `unique=True` and `index=True`: does `sku` need both?
 
 ```python
 sku: str = Field(unique=True, index=True)
@@ -602,7 +711,7 @@ The SKU belongs to the business and can change. The `id` has no meaning, so it n
 
 ---
 
-### 9. A foreign key is a reference that the database checks
+### 11. A foreign key is a reference that the database checks
 
 A **foreign key** is a column that points to a primary key or a unique column of a table **in the same database**. PostgreSQL then guarantees that the row it points to exists. This guarantee is called **referential integrity**.
 
@@ -659,7 +768,7 @@ By default, PostgreSQL refuses. I can choose something else with `ON DELETE`: `C
 
 ---
 
-### 10. `created_at`: a time needs its time zone
+### 12. `created_at`: a time needs its time zone
 
 ```python
 created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
@@ -690,7 +799,7 @@ This matters here because the clinics are in two countries, the US and the UK.
 
 ---
 
-### 11. `CHECK`: the database refuses bad values too
+### 13. `CHECK`: the database refuses bad values too
 
 `quantity: int` also accepts −5. The table model doesn't validate, so I could save a delivery with quantity −5 for clinic 99, with **no error**. The API schema will stop this. But a seed script, a second app or someone in the Supabase dashboard doesn't go through the API.
 
@@ -729,7 +838,7 @@ The API isn't the only way to the data: there are scripts, other services and ma
 
 ---
 
-### 12. `create_all` only creates missing tables
+### 14. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # in main.py, when the app starts
@@ -772,7 +881,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 13. Calculate the stock, don't store it
+### 15. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -783,8 +892,8 @@ current_stock = total delivered − total consumed
 ```python
 # inventory_service.py
 def get_stock_by_supply(session: Session, supply_id: int | None = None) -> dict[int, int]:
-    delivered = _total_quantity_by_supply(session, SupplyDelivery, supply_id)
-    consumed = _total_quantity_by_supply(session, SupplyConsumption, supply_id)
+    delivered = inventory_repository.total_quantity_by_supply(session, SupplyDelivery, supply_id)
+    consumed = inventory_repository.total_quantity_by_supply(session, SupplyConsumption, supply_id)
     return {
         id_: delivered.get(id_, 0) - consumed.get(id_, 0) for id_ in delivered.keys() | consumed.keys()
     }
@@ -798,12 +907,12 @@ Three functions, each with one job:
 
 ```mermaid
 flowchart TD
-    A["get_stock"] --> B["get_stock_by_supply"] --> C["_total_quantity_by_supply"]
+    A["get_stock"] --> B["get_stock_by_supply"] --> C["total_quantity_by_supply"]
 ```
 
 | Function | Job | Example result |
 |---|---|---|
-| `_total_quantity_by_supply` | Add up **one** table, per supply | `{1: 300, 2: 200, 3: 300}` |
+| `total_quantity_by_supply` | Add up **one** table, per supply | `{1: 300, 2: 200, 3: 300}` |
 | `get_stock_by_supply` | Delivered minus consumed, for all supplies or one | `{1: 250, 2: 150, 3: 300}` |
 | `get_stock` | The stock of one supply, as a number | `250` |
 
@@ -841,13 +950,13 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 14. `GROUP BY`: one total per supply, with an optional filter
+### 16. `GROUP BY`: one total per supply, with an optional filter
 
 **`SUM`** adds up rows. **`GROUP BY`** first sorts the rows into groups, so you get one sum **per group**:
 
 ```python
-# inventory_service.py
-def _total_quantity_by_supply(
+# inventory_repository.py
+def total_quantity_by_supply(
     session: Session,
     order_table: type[SupplyDelivery] | type[SupplyConsumption],
     supply_id: int | None,
@@ -900,7 +1009,7 @@ GROUP BY supply_id;
 
 **Keep the result of `.where()`.** It doesn't change the query; it returns a **new** one. I wrote `query.where(...)` without `query =`, and got the totals of all three supplies, with no error. It's like `array.concat()` in JavaScript, not like `array.push()`.
 
-**From rows to a dictionary.** `.all()` returned `[(3, 300), (2, 200), (1, 300)]`. Each item is a SQLAlchemy `Row`, which behaves like a tuple. `dict()` takes the first value as the key and the second as the value. It needs exactly two values per row. In JavaScript, it's `Object.fromEntries(rows)`, but there the keys become strings.
+**From rows to a dictionary.** `.all()` returned `[(3, 300), (2, 200), (1, 300)]`. Each item is a SQLAlchemy `Row`, which behaves like a tuple. `dict()` takes the first value as the key and the second as the value. It needs exactly two values per row. In JavaScript, it's `new Map(rows)`, which keeps the numbers as keys. `Object.fromEntries(rows)` turns them into strings.
 
 The rows came back as 3, 2, 1. `GROUP BY` promises no order, so add `ORDER BY` when the order matters.
 
@@ -929,7 +1038,7 @@ The database sends one row per supply instead of every order. With a million ord
 
 ---
 
-### 15. Two traps with `SUM`: no rows, and joined rows
+### 17. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -1006,7 +1115,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 16. The N+1 query problem
+### 18. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -1083,7 +1192,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 17. Two people take the last units: a transaction isn't enough
+### 19. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -1154,7 +1263,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ## Connecting to a hosted database
 
-### 18. What is Supabase, and who does what?
+### 20. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -1212,7 +1321,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 19. The connection string, the driver and the pooler
+### 21. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -1268,7 +1377,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 20. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 22. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1315,7 +1424,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 21. Supabase's second door: the Data API
+### 23. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 

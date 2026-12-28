@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026): one FastAPI app with users, suppliers, inventory, login and an AI knowledge base.
 > **Stack:** Python, FastAPI, SQLModel, TinyDB, Qdrant.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* architecture notes, which cover layers, coupling and cohesion, circular imports, folders by type or by feature, and KISS and YAGNI; the *Supplier Directory API* backend notes, which cover the data access layer; and this project's Python notes, which cover `__init__.py`, imports and Pydantic Settings.
-> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
+> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/` folder with its repository. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
 
 ## Contents
 
@@ -200,7 +200,30 @@ def get_user_by_id(user_id: str) -> User | None:
     return User(**record) if record else None
 ```
 
-For inventory, the repository would load the totals per supply, and the service would calculate the stock from them.
+**In the project, inventory works this way now:**
+
+```mermaid
+flowchart TD
+    A["Client / Frontend"] -->|HTTP Request| B["Router<br/>inventory.py"]
+    B --> C["Service<br/>inventory_service.py"]
+    C --> D["Repository<br/>inventory_repository.py"]
+    D --> E["SQLModel / SQLAlchemy"]
+    E --> F[("Supabase PostgreSQL")]
+```
+
+| Work | Layer |
+|---|---|
+| Load all supplies, find one by id | Repository |
+| Insert a delivery | Repository |
+| Add up the delivered or consumed quantity in SQL | Repository |
+| Current stock = delivered − consumed | Service |
+| Is there enough stock? | Service |
+| When to commit or roll back | Service |
+| Turn "not found" into a 404 | Router |
+
+**`SUM` is in the repository, but the minus is in the service.** The sum is a question to one table. "Stock is what came in minus what went out" is a rule of the business. It would stay true with another database.
+
+**The router doesn't skip a layer.** To check that a supply exists, it calls `inventory_service.get_supply`, although that function only passes the call on to the repository. The price is a one-line function. The gain: a later rule, such as "hide archived supplies", has one place.
 
 **Creating a supplier, after the split:**
 

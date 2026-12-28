@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators and custom exceptions; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, and the last six come from the settings in `config.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, and the last one is about `inventory_repository.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -33,6 +33,7 @@
 24. `settings = load_settings()`: one object, made by the first import
 25. `error.errors()`: Pydantic's problems as a list
 26. What the settings check doesn't prove
+27. A function that returns `None` but changes its argument
 
 ---
 
@@ -561,8 +562,8 @@ A choice between several types, where one field with a fixed value says which on
 One function adds up deliveries **or** consumptions. The caller passes the table's class:
 
 ```python
-# inventory_service.py
-def _total_quantity_by_supply(
+# inventory_repository.py
+def total_quantity_by_supply(
     session: Session,
     order_table: type[SupplyDelivery] | type[SupplyConsumption],
     supply_id: int | None,
@@ -572,7 +573,8 @@ def _total_quantity_by_supply(
     )
     ...
 
-delivered = _total_quantity_by_supply(session, SupplyDelivery, supply_id)      # no brackets ()
+# inventory_service.py (shortened)
+delivered = inventory_repository.total_quantity_by_supply(session, SupplyDelivery, supply_id)   # no ()
 ```
 
 In Python, a class is also a value: you can store it in a variable or pass it to a function.
@@ -645,10 +647,10 @@ With `delivered = {1: 150, 2: 200, 3: 300}` and `consumed = {1: 50, 2: 50, 4: 10
 
 ```mermaid
 flowchart TD
-    A["get_stock_by_supply(session)"] --> B["_total_quantity_by_supply"]
+    A["get_stock_by_supply(session)"] --> B["total_quantity_by_supply"]
     B --> C["Query SupplyDelivery"]
     C --> D["delivered = {1:150, 2:200, 3:300}"]
-    D --> E["_total_quantity_by_supply"]
+    D --> E["total_quantity_by_supply"]
     E --> F["Query SupplyConsumption"]
     F --> G["consumed = {1:50, 2:50, 4:10}"]
     G --> H["Combine dictionary keys"]
@@ -671,7 +673,7 @@ The database is only used in the two `Query` steps. Everything after that happen
 
 **2. `.get(id_, 0)` gives 0 for a missing key.** `consumed[3]` would raise a `KeyError`.
 
-**3. `id_` ends with an underscore** because `id()` is already a built-in Python function. The underscore avoids hiding it. At the **start** of a name, as in `_total_quantity_by_supply`, it means something else: "only for use inside this file".
+**3. `id_` ends with an underscore** because `id()` is already a built-in Python function. The underscore avoids hiding it. At the **start** of a name, as in `_get_supply_or_404`, it means something else: "only for use inside this file".
 
 **The sign `|` has several meanings:**
 
@@ -771,7 +773,7 @@ The last three are the ones that surprise JavaScript developers.
 **In the project, `list` appears twice in one function,** with two different jobs:
 
 ```python
-# inventory_service.py (written in one line)
+# inventory_repository.py (written in one line)
 def list_supplies(session: Session) -> list[MedicalSupply]:                                # 1
     return list(session.exec(select(MedicalSupply).order_by(MedicalSupply.id)).all())      # 2
 ```
@@ -1442,3 +1444,70 @@ def must_be_postgres(cls, value: SecretStr) -> SecretStr:
 **Interview Q:** *What does "fail fast" mean for configuration?*
 
 The app checks its settings when it starts and stops if one is wrong. So a bad deployment is seen at once, not by the first user. But a valid format isn't a working value: the database can still be down, and a secret can still be weak. The first needs a connection check, the second a minimum length.
+
+---
+
+### 27. A function that returns `None` but changes its argument
+
+`insert_supply` returns nothing. Still, the service has the new id afterwards:
+
+```python
+# inventory_repository.py
+def insert_supply(session: Session, supply: MedicalSupply) -> None:
+    session.add(supply)
+    session.flush()
+
+# in the service
+supply = MedicalSupply(...)                             # supply.id is None
+inventory_repository.insert_supply(session, supply)     # returns None
+supply.id                                               # 1
+```
+
+**Python passes the object itself, not a copy.** `supply` in the service and `supply` in the repository are two names for **one** object. `flush()` writes the id into it, so both see it.
+
+```mermaid
+flowchart LR
+    A["supply<br/>in the service"] --> O["One MedicalSupply object<br/>id: None, then 1"]
+    B["supply<br/>in insert_supply"] --> O
+```
+
+**Changing the object is not the same as giving the name a new value:**
+
+```python
+def change(product):
+    product.id = 100          # changes the shared object
+
+def replace(product):
+    product = Product()       # only the local name points to a new object
+    product.id = 7
+```
+
+After `change(p)`, `p.id` is 100. After `replace(p)`, it's unchanged. For numbers and strings, only the second way exists, because they can't be changed. So a function can't change the caller's `int`.
+
+**JavaScript comparison:** exactly the same rule for objects: `function insert(supply) { supply.id = 1 }` changes the caller's object, and `supply = {...}` inside the function doesn't.
+
+**Why return `None`?** It shows: "this function *does* something, it doesn't make something new". Python's own methods follow this rule:
+
+| Changes the object, returns `None` | Returns something new |
+|---|---|
+| `items.sort()` | `sorted(items)` |
+| `items.append(x)` | `items + [x]` |
+
+The typical mistake: `items = items.sort()`. Now `items` is `None`. In the same way, `supply = insert_supply(session, supply)` would lose the supply.
+
+**A required argument can still be `None`:**
+
+| Parameter | Call without it |
+|---|---|
+| `supply_id: int \| None` (repository) | `TypeError: missing 1 required positional argument: 'supply_id'` |
+| `supply_id: int \| None = None` (service) | Works, and means "all supplies" |
+
+`| None` is about the **allowed values**. Only `= None` makes the argument **optional**. The strict version in the repository means that nobody asks for all supplies by accident.
+
+**Interview Q:** *Does Python pass arguments by value or by reference?*
+
+Neither fits exactly. The function gets a reference to the same object, but its parameter is a new name. If it changes the object, the caller sees it. If it assigns something new to the parameter, the caller doesn't. It's often called "pass by object reference".
+
+**Interview Q:** *What's the difference between `x: int | None` and `x: int | None = None`?*
+
+The first must be passed, but may be `None`. The second can be left out. In TypeScript, it's `x: number | null` and `x?: number`.
