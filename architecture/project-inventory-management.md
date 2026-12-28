@@ -375,7 +375,7 @@ def answer_question(question: str) -> str:
 
 ```mermaid
 flowchart LR
-    API["FastAPI<br/>knowledge_service.py"] --> P["data/pipelines/rag.py<br/>query(), retrieve()"]
+    API["FastAPI<br/>knowledge_service.py"] --> P["RAG pipeline<br/>data/pipelines/rag.py"]
     CLI["Command line"] --> P
     EV["Evaluation script"] --> P
     AG["AI agents,<br/>MCP servers (later)"] -.-> P
