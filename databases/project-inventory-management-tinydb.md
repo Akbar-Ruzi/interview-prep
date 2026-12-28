@@ -2,7 +2,7 @@
 
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** TinyDB (users and suppliers), next to PostgreSQL with SQLModel (inventory).
-> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* TinyDB notes, which cover why a `Query` isn't tied to a table, how `==` builds a condition, and UUID vs `doc_id`; the *Supplier Directory API* TinyDB notes, which cover `doc_id` and `Document`; and this project's PostgreSQL notes, which cover sessions, `flush` and `commit`.
+> **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* TinyDB notes, which cover why a `Query` isn't tied to a table, how `==` builds a condition, and UUID vs `doc_id`; the *Supplier Directory API* TinyDB notes, which cover `doc_id`, `Document`, `_with_id`, `.any()` vs `.all()` and optional filters; and this project's PostgreSQL notes, which cover sessions, `flush` and `commit`.
 > Snippets come from `user_repository.py`, `supplier_repository.py` and `core/database.py`. Snippets marked **General example** aren't in the project. Every output shown was checked on a temporary database.
 
 ## Contents
@@ -12,6 +12,8 @@
 3. Two repositories, two databases: TinyDB next to SQLModel
 4. One shared `db` for all repositories, and what threads do to the file
 5. A relative `TINYDB_PATH`: another start folder, another database
+6. Why `.any([category])` needs the list brackets
+7. Three repositories, three ways to get an id
 
 ---
 
@@ -250,3 +252,109 @@ An absolute path still works: `Path("/repo") / "/abs/x.json"` gives `/abs/x.json
 **Interview Q:** *The app starts, but all data is gone. The database is a local file. What do you check first?*
 
 Which file it really opened: I print the absolute path with `.resolve()`. A relative path depends on the start folder, and code that creates missing files hides the mistake.
+
+---
+
+### 6. Why `.any([category])` needs the list brackets
+
+```python
+if category:
+    has_category = Supplier.categories.any([category])
+```
+
+There are **two lists** here: the stored one, `supplier["categories"]`, and the one you pass in, the values you're looking for. `any` matches when at least one stored value is in **your** list. You look for one category, so your list has one value.
+
+Inside, TinyDB does this (shortened):
+
+```python
+any(e in cond for e in value)      # value: the stored list, cond: what you passed
+```
+
+**What happens without the brackets?** No error, because `in` also works on text. But there it means something else:
+
+| Check | Meaning | Result |
+|---|---|---|
+| `"software" in ["clinical_software"]` | Is it **one of the values**? | `False` |
+| `"software" in "clinical_software"` | Is it **a part of the text**? | `True` |
+
+So `.any("clinical_software")` finds a supplier with the category `software`. With the brackets, it doesn't:
+
+| Stored `categories` | `.any(["ppe_reusable"])` | `.any("ppe_reusable")` |
+|---|---|---|
+| `["ppe_reusable"]` | Match | Match |
+| `["ppe"]` | No match | **Match: wrong** |
+
+**This mistake hides well.** In this project, no category name is a part of another one, so both versions give the same results today. The bug would appear with the first new category such as `software`.
+
+**The same idea in `update`:** `doc_ids` also expects a list, because it can change several documents.
+
+```python
+suppliers.update(fields, doc_ids=[supplier_id])
+```
+
+| Call | Result |
+|---|---|
+| `doc_ids=[1]` | Changes supplier 1 |
+| `doc_ids=1` | `TypeError: 'int' object is not iterable`: you notice it at once |
+| No `doc_ids` and no condition | **Changes every supplier**, like an SQL `UPDATE` without `WHERE` |
+
+**Why not `Supplier.categories == category`?** It compares the whole list with one text, so it never matches.
+
+**JavaScript comparison:** `includes` has the same two meanings. `["clinical_software"].includes("software")` is `false`, but `"clinical_software".includes("software")` is `true`.
+
+**Interview Q:** *Why do you write `.any([category])` and not `.any(category)`?*
+
+`any` expects a collection of values and checks if a stored value is in it. A string also supports `in`, but as a search for a part of the text. So without the brackets there's no error, and `software` would match a search for `clinical_software`.
+
+**Interview Q:** *How would you test for this bug?*
+
+With two values where one is a part of the other, such as `ppe` and `ppe_reusable`. I store a supplier with only `ppe`, search for `ppe_reusable`, and expect an empty list. A test with completely different names passes even when the code is wrong.
+
+---
+
+### 7. Three repositories, three ways to get an id
+
+Each repository stores something new and must give back its id. Who makes the id decides how the function looks:
+
+```python
+# supplier_repository.py: TinyDB makes the id
+def insert_supplier(data: dict) -> dict:
+    doc_id = suppliers.insert(data)
+    return _with_id(suppliers.get(doc_id=doc_id))
+
+# user_repository.py: the app made the id before the insert
+def insert_user(data: dict) -> dict:
+    users.insert(data)
+    return data
+```
+
+| | Suppliers | Users | Inventory |
+|---|---|---|---|
+| Id | `doc_id`: 1, 2, 3 | UUID text | Primary key: 1, 2, 3 |
+| Made by | TinyDB | The app, with `uuid4()` | PostgreSQL |
+| Known | After `insert` | **Before** `insert` | After `flush()` |
+| Where it is | Outside the document | A normal field, `id` | A normal column, `id` |
+| Find by id | `get(doc_id=...)` | `get(UserRecord.id == ...)` | `session.get(...)` |
+| Helper needed | `_with_id()` | None | None |
+
+What `insert_supplier` does, step by step:
+
+```mermaid
+flowchart TD
+    A["Receive supplier dictionary"] --> B["suppliers.insert"]
+    B --> C["Receive new document ID"]
+    C --> D["suppliers.get"]
+    D --> E["Receive Document"]
+    E --> F["_with_id"]
+    F --> G["Return dictionary with ID"]
+```
+
+**Is the `get` needed?** Not strictly. `insert` already returned the id, so `{**data, "id": doc_id}` gives the same result and saves one read of the file. Reading it back is still a fair choice: all functions return suppliers through the same helper, and you return what is really stored.
+
+**Interview Q:** *Why does the supplier repository need `_with_id()`, but the user repository doesn't?*
+
+A supplier's id is TinyDB's `doc_id`, which is kept outside the document, so it must be copied into the result. A user's id is a UUID that the app creates and stores as a normal field, so it's already in the data.
+
+**Interview Q:** *What's the advantage of creating the id in the app, before the insert?*
+
+I know it before I talk to the database. So I can use it at once in other records, and it doesn't depend on which database I use. The price is a longer id that's harder to read.
