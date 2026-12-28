@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026): one FastAPI app with users, suppliers, inventory, login and an AI knowledge base.
 > **Stack:** Python, FastAPI, SQLModel, TinyDB, Qdrant.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* architecture notes, which cover layers, coupling and cohesion, circular imports, folders by type or by feature, and KISS and YAGNI; the *Supplier Directory API* backend notes, which cover the data access layer; and this project's Python notes, which cover `__init__.py`, imports and Pydantic Settings.
-> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/` folder with its repository. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
+> **Most of the structure in this file is a plan.** Done so far: the `core/` folder with `config.py`, and the `inventory/` and `users/` folders with their repositories. Where the text says "today", it means the flat layout before the move. I tested the claims on a copy with temporary data.
 
 ## Contents
 
@@ -188,7 +188,6 @@ insert_user, find_user_by_email, ...  →  users/user_repository.py
 **Service or repository?** The repository answers "how is it stored?". The service answers "what are the rules?".
 
 ```python
-# General example: the plan for users
 # users/user_repository.py: raw data in, raw data out
 def find_user_by_id(user_id: str) -> dict | None:
     return users.get(UserRecord.id == user_id)
@@ -199,6 +198,30 @@ def get_user_by_id(user_id: str) -> User | None:
     record = user_repository.find_user_by_id(user_id)
     return User(**record) if record else None
 ```
+
+**Registering a user, through all layers:**
+
+```mermaid
+flowchart TD
+    A["POST /register"] --> B["Router"]
+    B --> C["User Service"]
+    C --> D["Normalize email"]
+    D --> E["Repository<br/>find_user_by_email"]
+    E --> F[("TinyDB")]
+    F --> G{"User exists?"}
+    G -->|Yes| H["Raise duplicate email error"]
+    G -->|No| I["Generate UUID and hash password"]
+    I --> J["Repository insert_user"]
+    J --> K[("TinyDB")]
+    K --> L["Return user to service"]
+    L --> M["Return public user response"]
+```
+
+My code differs in three points:
+
+- The address is `POST /users`.
+- The email is normalized **before** the service, by a validator in the `UserCreate` schema. `find_user_by_email` expects that: its docstring says "already lowercased by the caller". The login normalizes the email in the service, because its form has no such schema.
+- The service returns the `User` that it built itself, and doesn't use the value that `insert_user` returns. The router's `response_model=UserRead` then removes the hash.
 
 **In the project, inventory works this way now:**
 
