@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The queries in this file were first in `inventory_service.py`; they have since moved to `inventory_repository.py`, and the service calls them. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes and the inbound route. The service, `inventory_service.py`, saves supplies and deliveries and calculates the stock. The outbound route and the order list follow later: their snippets follow the plan. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The queries in this file were first in `inventory_service.py`; they have since moved to `inventory_repository.py`, and the service calls them. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes, the inbound route and the outbound route. The service, `inventory_service.py`, saves supplies, deliveries and consumptions and calculates the stock. The order list follows later, so its snippet follows the plan. Concept 12 shows the outbound route in one function, as first planned; concept 16 shows the finished version. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -22,6 +22,7 @@
 13. One list from two tables
 14. What runs once, and what runs for each request
 15. Registration through all layers: what travels on each arrow
+16. An outbound order through three files: who decides what
 
 ---
 
@@ -1153,3 +1154,101 @@ FastAPI checks the body against `UserCreate`, or sends a 422. The service checks
 **Interview Q:** *Why use a different type at each border, and not one dictionary for everything?*
 
 Each type shows what is allowed there. `UserCreate` has no role, so a client can't choose one. `User` has the hash, and `UserRead` doesn't. With one dictionary, I'd have to remember at every step which keys are safe.
+
+---
+
+### 16. An outbound order through three files: who decides what
+
+The route of concept 12 is now split into layers. The rules moved to the service, and the queries to the repository:
+
+```python
+# routers/inventory.py
+supply = _get_supply_or_404(session, data.supply_id)
+try:
+    consumption = inventory_service.create_consumption(
+        session, supply, data, user_uuid=user.id
+    )
+except inventory_service.InsufficientStockError as error:
+    raise HTTPException(status_code=400, detail=str(error)) from None
+return SupplyConsumptionRead.model_validate(consumption)
+
+# inventory_service.py, inside create_consumption
+inventory_repository.lock_supply(session, supply)
+available = get_stock(session, supply.id)
+if data.quantity > available:
+    raise InsufficientStockError(supply.name, available, data.quantity)
+
+consumption = SupplyConsumption(**data.model_dump(mode="json"), user_uuid=user_uuid)
+inventory_repository.insert_consumption(session, consumption)
+session.commit()
+session.refresh(consumption)
+return consumption
+```
+
+```mermaid
+flowchart TD
+    A["POST /orders/outbound"] --> B["Validate request and authenticate user"]
+    B --> C["Find supply"] --> D{"Supply exists?"}
+    D -->|No| X["404 Not Found"]
+    D -->|Yes| E["Lock supply row"]
+    E --> F["Calculate available stock"] --> G{"Enough stock?"}
+    G -->|No| Y["Raise InsufficientStockError"] --> Z["HTTP 400 and transaction cleanup"]
+    G -->|Yes| H["Create consumption object"]
+    H --> I["session.add"] --> J["session.flush"]
+    J --> K["session.commit and release lock"]
+    K --> L["session.refresh"] --> M["Validate response schema"] --> N["201 Created"]
+```
+
+The full address is `/inventory/orders/outbound`: the prefix comes from the router. The diagram leaves out the 401 and the 422 of the second box.
+
+**The error carries the numbers to the client.** Only the service knows the stock, and only the router knows HTTP. The exception connects them:
+
+```python
+class InsufficientStockError(Exception):
+    def __init__(self, name: str, available: int, quantity: int) -> None:
+        super().__init__(
+            f"Insufficient stock for supply '{name}'. "
+            f"Available: {available}, requested: {quantity}."
+        )
+```
+
+`str(error)` gives this sentence back, and it becomes the `detail` of the 400. Only show the text of an exception that you wrote **for the client**. The text of an unknown error can contain SQL or file paths.
+
+**Why pass `supply`, if `data.supply_id` is already there?**
+
+| | `data.supply_id` | `supply` |
+|---|---|---|
+| What it is | A number from the client | A row that really exists |
+| Needed for | Finding the supply, and the new row | The lock, and the name in the error message |
+
+The router needs the object anyway for its 404. So passing it on saves the service a second search, and the type shows: "check first that it exists".
+
+**The price: two sources for one id.** Nothing checks that they are the same. I called the service with supply A (100 in stock) and data for supply B (0 in stock):
+
+```text
+Checked and locked: A, 100 available     Saved for: B     → stock of B: −50
+```
+
+The router always passes a matching pair, but another caller could make this mistake. Two ways to rule it out:
+
+```python
+# General example, version 1: use only the id of the object
+SupplyConsumption(
+    **data.model_dump(mode="json", exclude={"supply_id"}),
+    supply_id=supply.id,
+    user_uuid=user_uuid,
+)
+
+# General example, version 2: the service takes only `data`, then finds and locks in one query
+supply = session.get(MedicalSupply, data.supply_id, with_for_update=True)
+```
+
+In version 2, the service must also report a missing supply, with `None` or its own error.
+
+**Interview Q:** *Should a service take an id or a loaded object?*
+
+An object, if the caller has already loaded it: that saves a query, and it's clear that it exists. An id, if the service should be safe by itself, for example when several callers use it. I avoid passing the same id twice, because then the check and the write can be about different rows.
+
+**Interview Q:** *How does a detail such as "Available: 20" get from the service into the response, without HTTP in the service?*
+
+The service raises its own exception with the message. The router catches exactly this type and puts `str(error)` into a 400. Other exceptions aren't shown to the client.

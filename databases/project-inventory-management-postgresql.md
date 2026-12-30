@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/core/database.py`. The three tables are written in `services/api/inventory/inventory_models.py`. The queries are written in `inventory_repository.py`, and the stock calculation and every `commit()` in `inventory_service.py`. The order queries aren't written yet: their snippets follow the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/core/database.py`. The three tables are written in `services/api/inventory/inventory_models.py`. The queries are written in `inventory_repository.py`, and the stock calculation and every `commit()` in `inventory_service.py`. The query for the order list isn't written yet: its snippet follows the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -37,13 +37,14 @@
 **Several users at once**
 
 19. Two people take the last units: a transaction isn't enough
+20. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
 
 **Connecting to a hosted database**
 
-20. What is Supabase, and who does what?
-21. The connection string, the driver and the pooler
-22. The engine connects late, and `pool_pre_ping` replaces dead connections
-23. Supabase's second door: the Data API
+21. What is Supabase, and who does what?
+22. The connection string, the driver and the pooler
+23. The engine connects late, and `pool_pre_ping` replaces dead connections
+24. Supabase's second door: the Data API
 
 ---
 
@@ -1261,9 +1262,67 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ---
 
+### 20. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
+
+```python
+# inventory_repository.py
+def lock_supply(session: Session, supply: MedicalSupply) -> None:
+    session.refresh(supply, with_for_update=True)
+```
+
+The route has already loaded the supply. This line does two things with one query: it reads the row **again** and **locks** it. The SQL from the log, shortened:
+
+```sql
+SELECT ... FROM medicalsupply WHERE id = 1 FOR UPDATE
+```
+
+`refresh` changes the object you already have, so there's nothing to return. Another session renamed the supply in between: before the lock, `supply.name` was `Gloves`, and after it `Surgical Gloves`. The other side: a change you haven't saved is overwritten.
+
+**Why not `session.get(MedicalSupply, 1, with_for_update=True)`?** It locks too, and it's good when the supply isn't loaded yet. But here it is, and then `get` keeps the **old** values: the name stayed `Gloves`.
+
+**Why lock the supply, when the new row goes into `supplyconsumption`?** You can't lock a row that doesn't exist yet. All requests for gloves need something in common to wait for, and that's the gloves row. It works like a key to a room: it doesn't matter that nothing on the key changes.
+
+**What waits?** I held the lock in one session and tried this in a second one:
+
+| Second session | Result |
+|---|---|
+| Read the supply or its stock | Works at once |
+| Consume the **same** supply | Waits |
+| Consume another supply | Works at once |
+| Save a **delivery** for the same supply | **Waits too** |
+
+The last row is a surprise, because `create_delivery` never asks for the lock. But its foreign key does: PostgreSQL protects the supply row while it saves a row that points to it, and `FOR UPDATE` blocks that. A weaker lock is enough here. With it, the delivery didn't wait, and two consumptions still did:
+
+```python
+# General example
+session.refresh(supply, with_for_update={"key_share": True})     # FOR NO KEY UPDATE
+```
+
+**When does the lock end?** With the **transaction**: at `commit()`, `rollback()` or when the session closes. An exception alone doesn't end it. After `InsufficientStockError`, the row was still locked until the session was closed. In the API, `get_db` closes it after each request.
+
+**The lock depends on the isolation level.** Two requests at once, 8 and 7 of 10 boxes:
+
+| Version | Answers | Stock |
+|---|---|---|
+| No lock | Both saved | −5 |
+| Lock, `READ COMMITTED` (the default) | One saved, one refused | 3 |
+| Lock, `REPEATABLE READ` | **Both saved** | **−5** |
+
+With `READ COMMITTED`, each query sees what is committed **now**, so the second request sees the new stock after waiting. With `REPEATABLE READ`, the whole transaction sees the data as it was at its **first** query. It waits for the lock, and then still reads the old stock.
+
+**Interview Q:** *You insert into the consumption table, but lock the supply row. Why?*
+
+The rows that could conflict don't exist yet, so I can't lock them. The supply row exists once and is shared by all these requests, so it's a good place to wait. Every code path that lowers the stock must lock it.
+
+**Interview Q:** *A request fails with an exception while it holds a row lock. What happens to the lock?*
+
+It stays until the transaction ends. So the session must be closed or rolled back in every case, for example with `with Session(...)` or `finally`. If not, other requests keep waiting.
+
+---
+
 ## Connecting to a hosted database
 
-### 20. What is Supabase, and who does what?
+### 21. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -1321,7 +1380,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 21. The connection string, the driver and the pooler
+### 22. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -1377,7 +1436,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 22. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 23. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1424,7 +1483,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 23. Supabase's second door: the Data API
+### 24. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 
