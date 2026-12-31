@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators, custom exceptions and how `User(**record)` converts each value; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, the twenty-seventh is about `inventory_repository.py`, the twenty-eighth and twenty-ninth are about `user_service.py`, and the last one is about the order list in `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, the twenty-seventh is about `inventory_repository.py`, the twenty-eighth and twenty-ninth are about `user_service.py`, the thirtieth is about the order list in `inventory_service.py`, the thirty-first is about saving a supply, and the last one is about the seed script, `seed_inventory.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -37,6 +37,8 @@
 28. `User(**record)` or `User(record)`: why the two stars?
 29. Save and load: the full circle of an object
 30. `orders.sort(key=lambda order: order.created_at, reverse=True)`
+31. JSON, dictionary, schema, table object: one supply in four forms
+32. `supply_ids[sku] = supply.id`: a dictionary to look things up
 
 ---
 
@@ -1691,3 +1693,144 @@ A function without a name, with one expression. I use it for something short tha
 **Interview Q:** *What does it mean that Python's sort is stable?*
 
 Items with equal keys keep the order they had before. So I can sort by name first and then by date, and within one date, the names are still sorted.
+
+---
+
+### 31. JSON, dictionary, schema, table object: one supply in four forms
+
+The words sound alike, and `mode="json"` makes it worse. The same supply exists in four forms on its way to the database:
+
+| Form | What it is | How I read the name | Its job |
+|---|---|---|---|
+| JSON | **Text** | Not possible before parsing | Travels over HTTP |
+| `MedicalSupplyCreate` | Pydantic object | `data.name` | Checks the request |
+| `dict` | Python dictionary | `supply_data["name"]` | Carries the values from one class to the other |
+| `MedicalSupply` | SQLModel object | `supply.name` | Becomes one row |
+
+```python
+# The steps in one function. In the project, add is in the repository.
+supply_data = data.model_dump(mode="json")     # schema -> dictionary
+supply = MedicalSupply(**supply_data)          # dictionary -> table object
+session.add(supply)
+session.commit()                               # table object -> row
+```
+
+```mermaid
+flowchart TD
+    A["React Frontend — JSON text"] --> B["FastAPI — Parse and validate"]
+    B --> C["MedicalSupplyCreate — Pydantic object"]
+    C --> D["model_dump(mode='json') — Python dictionary"]
+    D --> E["MedicalSupply(**supply_data) — SQLModel object"]
+    E --> F["session.add() and session.commit()"]
+    F --> G["Supabase PostgreSQL — Database row"]
+```
+
+**Is the supply saved as JSON?** No. PostgreSQL saves a **row**, with one value in each column. The dictionary lives only in memory, for a moment. (The users are different: TinyDB really writes a JSON file.)
+
+**`mode="json"` doesn't return JSON.** It returns a dictionary whose values would fit into JSON:
+
+| Call | Type | `category` in the result |
+|---|---|---|
+| `data.model_dump()` | `dict` | `<SupplyCategory.PPE: 'ppe'>` |
+| `data.model_dump(mode="json")` | `dict` | `'ppe'` |
+| `data.model_dump_json()` | `str` | `"category":"ppe"`, inside one long text |
+
+**Why not go directly from the schema to the database?** They are two classes with two jobs. The schema checks values but has no table. The table object has a table but doesn't check values. The wrong form fails at once:
+
+| Code | Error |
+|---|---|
+| `session.add(data)` | `UnmappedInstanceError: Class '...MedicalSupplyCreate' is not mapped` |
+| `MedicalSupply(**data.model_dump_json())` | `TypeError: Value after ** must be a mapping, not str` |
+
+**Is `mode="json"` required here?** I tried it without. PostgreSQL stored the same `ppe`, because these enums are also strings (`str, Enum`). The difference was in Python: until the next `refresh`, `supply.category` was an enum member, although the model says `str`. With `mode="json"`, it's plain text from the start. For TinyDB, the mode is needed as soon as there's a date.
+
+**JavaScript comparison:**
+
+| JavaScript | Python |
+|---|---|
+| `JSON.stringify(obj)` gives text | `model_dump_json()` |
+| A plain object `{ name: "..." }` | `model_dump()`, a dictionary |
+| `new MedicalSupply({ ...supplyData })` | `MedicalSupply(**supply_data)` |
+
+**Interview Q:** *Is a Python dictionary the same as JSON?*
+
+No. JSON is text in a fixed format. A dictionary is an object in memory, and it can hold values that JSON doesn't have, such as a `datetime`. `json.dumps` turns a dictionary into JSON, and `json.loads` turns it back.
+
+**Interview Q:** *What's the difference between `model_dump(mode="json")` and `model_dump_json()`?*
+
+The first returns a dictionary with JSON-safe values, so I can still unpack it with `**`. The second returns finished JSON text, for sending or writing to a file.
+
+---
+
+### 32. `supply_ids[sku] = supply.id`: a dictionary to look things up
+
+The seed script creates six supplies and then their deliveries. A delivery needs the supply's **id**, but the example data only knows the **sku**. A dictionary remembers which id belongs to which sku:
+
+```python
+# seed_inventory.py (shortened)
+supply_ids = {}
+for name, sku, category, unit, country in SUPPLIES:
+    data = MedicalSupplyCreate(name=name, sku=sku, category=category, unit=unit, country=country)
+    supply = MedicalSupply(**data.model_dump(mode="json"))
+    inventory_repository.insert_supply(session, supply)     # add and flush
+    supply_ids[sku] = supply.id                             # write
+
+for sku, quantity, clinic_id, vendor_name in DELIVERIES:
+    data = SupplyDeliveryCreate(
+        supply_id=supply_ids[sku],                          # read
+        quantity=quantity,
+        clinic_id=clinic_id,
+        vendor_name=vendor_name,
+    )
+```
+
+**Read the line from right to left:** take `supply.id`, and store it in `supply_ids` under the key `sku`. `sku` has no quotes, so it's a **variable**: Python uses its value, for example `"HCR-PPE-001"`. With quotes, `supply_ids["sku"]` would use the same key `sku` in every round, and only the last id would be left. If the ids start at 1:
+
+```text
+start      {}
+round 1    {"HCR-PPE-001": 1}
+round 2    {"HCR-PPE-001": 1, "HCR-PPE-002": 2}
+round 3    {"HCR-PPE-001": 1, "HCR-PPE-002": 2, "HCR-WND-001": 3}
+```
+
+| Position of `supply_ids[sku]` | Meaning |
+|---|---|
+| Left of `=` | **Write**: add the key, or replace its value |
+| Anywhere else | **Read**: `KeyError` if the key is missing |
+
+**Where does `supply.id` come from, before any commit?** From `flush()`, inside `insert_supply`. It sends the `INSERT`, and PostgreSQL answers with the new id. I watched it for each supply:
+
+| Moment | `supply.id` | Another session sees |
+|---|---|---|
+| Before `insert_supply` | `None` | No supplies |
+| After `flush()` | A number | Still no supplies |
+| After the one `commit()` at the end | The same number | All six |
+
+```mermaid
+flowchart LR
+    A["MedicalSupply<br/>id = None"] -->|"add and flush"| B["PostgreSQL<br/>makes the id"]
+    B --> C["supply.id = 1"]
+    C -->|"write"| D["supply_ids<br/>HCR-PPE-001: 1"]
+    D -->|"read"| E["SupplyDeliveryCreate<br/>supply_id = 1"]
+```
+
+**Why not simply write `supply_id=1`?** Because the ids don't always start at 1. I made two test inserts, ran the script, deleted the rows, and let one run fail and roll back. The next run gave the gloves id **15**: PostgreSQL doesn't reuse old numbers. The dictionary still gave each delivery the right supply. A fixed `1` failed with `Key (supply_id)=(1) is not present in table "medicalsupply"`.
+
+**A typo in the example data.** I added a delivery for `HCR-PPE-999`. `supply_ids[sku]` stopped with `KeyError: 'HCR-PPE-999'`, and nothing was saved, because the only `commit()` is at the end. So `[sku]` is better than `.get(sku)` here: a missing key is a mistake, and the error names it.
+
+**JavaScript comparison:** `supplyIds[sku] = supply.id` looks the same. Two things differ:
+
+| | Python `dict` | JavaScript object |
+|---|---|---|
+| Missing key | `KeyError` | `undefined`, and the code goes on |
+| `supplyIds.sku` | `AttributeError` | Works, but reads the key `"sku"`, not the variable |
+
+The closest match in JavaScript is a `Map`: `supplyIds.set(sku, supply.id)` and `supplyIds.get(sku)`.
+
+**Interview Q:** *Why do you build a dictionary first, and don't search the list each time?*
+
+A dictionary finds a key directly, however many entries it has. Searching a list means going through it again for every order. With one dictionary, I go through the supplies once, and then each lookup is fast.
+
+**Interview Q:** *Your seed script needs the ids of rows it has just created. How do you get them?*
+
+I flush after each insert, so the database makes the id while the transaction stays open. I keep the ids in a dictionary, under a value I know, such as the sku. One commit at the end saves everything or nothing. I never write the ids by hand, because they differ between databases.
