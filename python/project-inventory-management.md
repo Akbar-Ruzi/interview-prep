@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** Python 3.12, SQLModel, FastAPI, Pydantic Settings.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* Python notes, which cover type hints with `Annotated`, `Literal`, decorators, custom exceptions and how `User(**record)` converts each value; the *Supplier Directory API* Python notes, which cover string enums, list comprehensions, `Field` limits, `str_strip_whitespace` and model inheritance; and this project's backend notes, which cover `get_db` as a FastAPI dependency.
-> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, the twenty-seventh is about `inventory_repository.py`, and the last two are about `user_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
+> The first four concepts explain one small function, `get_db` in `database.py`. The fifth is about `created_at` in `inventory_models.py`, the sixth and seventh are about `main.py`, the eighth to tenth are about `inventory_schemas.py`, the eleventh to fourteenth are about `inventory_service.py` and `inventory_repository.py`, the fifteenth is about the `Session` class, the sixteenth to nineteenth are about splitting the project into folders, the twentieth is about saving a delivery, the twenty-first to twenty-sixth come from the settings in `config.py`, the twenty-seventh is about `inventory_repository.py`, the twenty-eighth and twenty-ninth are about `user_service.py`, and the last one is about the order list in `inventory_service.py`. I ran every example. The outputs shown come from those runs, on a temporary PostgreSQL database.
 
 ## Contents
 
@@ -36,6 +36,7 @@
 27. A function that returns `None` but changes its argument
 28. `User(**record)` or `User(record)`: why the two stars?
 29. Save and load: the full circle of an object
+30. `orders.sort(key=lambda order: order.created_at, reverse=True)`
 
 ---
 
@@ -1622,3 +1623,71 @@ Serialization turns an object into a form that can be stored or sent, such as JS
 **Interview Q:** *How do you test that saving and loading loses nothing?*
 
 With a round trip: create an object, save it, load it, and compare the two with `==`. This finds a type that doesn't come back correctly, or a hidden value that was saved as stars.
+
+---
+
+### 30. `orders.sort(key=lambda order: order.created_at, reverse=True)`
+
+```python
+# inventory_service.py
+orders.sort(key=lambda order: order.created_at, reverse=True)
+```
+
+| Part | Meaning |
+|---|---|
+| `orders.sort(...)` | Changes this list, and returns `None` |
+| `key=` | A function that gives the value to compare, for **one** item |
+| `lambda order: order.created_at` | This function, written in place, without a name |
+| `reverse=True` | Largest first. For dates: newest first |
+
+A **lambda** is a small function with one expression. The result is returned without the word `return`. The same with `def`:
+
+```python
+def get_created_at(order):
+    return order.created_at
+
+orders.sort(key=get_created_at, reverse=True)      # no () after the name
+```
+
+**Why is a `key` needed?** Python doesn't know which order is "smaller". Without it: `TypeError: '<' not supported between instances of 'OrderRead' and 'OrderRead'`.
+
+**Python and JavaScript do it differently:**
+
+| | Python | JavaScript |
+|---|---|---|
+| The function gets | One item | Two items, `a` and `b` |
+| It returns | The value to compare | A negative number, 0 or a positive number |
+| Newest first | `reverse=True` | `b` before `a` |
+| Without a function | Compares the values: `[2, 10]` | Compares them **as text**: `[10, 2]` |
+
+```ts
+orders.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+```
+
+**Sort by two values** with a tuple. The first counts, and the second decides when the first is equal:
+
+```python
+# General example: largest quantity first, then by name
+items.sort(key=lambda item: (-item.quantity, item.name))
+```
+
+**Equal values keep their old order.** This is called a **stable** sort, also with `reverse=True`. So two orders with exactly the same time stay as they were: the delivery first, because the service adds deliveries first.
+
+**Two traps with real data:**
+
+| The values contain | Error |
+|---|---|
+| A `None` | `TypeError: '<' not supported between instances of 'NoneType' and 'int'` |
+| Dates with and without a time zone | `TypeError: can't compare offset-naive and offset-aware datetimes` |
+
+Here both are impossible: `created_at` is required, and always has a time zone.
+
+**Why sort in Python and not with `order_by`?** The orders come from two queries. `order_by` could sort each one, but the joined list would still be mixed up. For one table, let the database sort.
+
+**Interview Q:** *What is a lambda, and when do you use `def` instead?*
+
+A function without a name, with one expression. I use it for something short that's needed once, such as a sort key. If it needs several steps, a test or a name that explains it, I write a `def`.
+
+**Interview Q:** *What does it mean that Python's sort is stable?*
+
+Items with equal keys keep the order they had before. So I can sort by name first and then by date, and within one date, the names are still sorted.

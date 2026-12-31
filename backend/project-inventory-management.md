@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** FastAPI, SQLModel, Pydantic 2, PostgreSQL (Supabase), TinyDB for the users.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover `get_current_user`, `Depends`, protecting a whole router, `response_model`, the service layer, tests and using two databases; the *Supplier Directory API* notes, which cover input vs output models and `APIRouter`; and this project's database notes, which cover the ORM, sessions, the stock calculation and row locks.
-> `get_db` is written in `services/api/database.py`. The queries in this file were first in `inventory_service.py`; they have since moved to `inventory_repository.py`, and the service calls them. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes, the inbound route and the outbound route. The service, `inventory_service.py`, saves supplies, deliveries and consumptions and calculates the stock. The order list follows later, so its snippet follows the plan. Concept 12 shows the outbound route in one function, as first planned; concept 16 shows the finished version. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
+> `get_db` is written in `services/api/database.py`. The queries in this file were first in `inventory_service.py`; they have since moved to `inventory_repository.py`, and the service calls them. The tables are written in `inventory_models.py`, and `main.py` creates them when the app starts. The schemas are written in `inventory_schemas.py`. The inventory router is protected and has the three product routes, the inbound route, the outbound route and the order list. The service, `inventory_service.py`, saves supplies, deliveries and consumptions and calculates the stock. Concept 12 shows the outbound route in one function, as first planned; concept 16 shows the finished version. I ran them in a small test version on PostgreSQL 16 with temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -1013,6 +1013,63 @@ flowchart TD
 - **`order_type` is necessary.** Each table counts its own ids, so there can be a delivery 1 **and** a consumption 1. Only the type and the id together are unique. In React, the key must be `` `${order.order_type}-${order.id}` ``.
 - **Two queries, always.** One joins deliveries with their supplies, the other consumptions with theirs. Python puts the two lists together and sorts them by `created_at`.
 - **The stricter way** is two schemas, one per type, with `order_type` as the **discriminator**. The client then knows that an inbound order always has a `vendor_name`. In TypeScript, this is a discriminated union. The current schema accepts nonsense, such as an inbound order with a `consumption_type` and no vendor (I tried it), so the service must build each order correctly.
+
+**The finished code.** The repository loads the pairs, and the service puts them into one list:
+
+```python
+# inventory_service.py
+def list_orders(session: Session) -> list[OrderRead]:
+    deliveries = inventory_repository.list_orders_with_supply(session, SupplyDelivery)
+    consumptions = inventory_repository.list_orders_with_supply(session, SupplyConsumption)
+
+    orders = []
+    for delivery, supply in deliveries:
+        orders.append(_to_order(OrderType.INBOUND, delivery, supply))
+    for consumption, supply in consumptions:
+        orders.append(_to_order(OrderType.OUTBOUND, consumption, supply))
+
+    orders.sort(key=lambda order: order.created_at, reverse=True)
+    return orders
+```
+
+```mermaid
+flowchart TD
+    A["Frontend — GET /inventory/orders"] --> B["inventory.py — Router"]
+    B --> C["inventory_service.py — Service"]
+    C --> D["inventory_repository.py — Repository"]
+    D --> E["SupplyDelivery + MedicalSupply"]
+    D --> F["SupplyConsumption + MedicalSupply"]
+    E --> G["Convert into OrderRead objects"]
+    F --> G
+    G --> H["Combine and sort by created_at"]
+    H --> I["Return JSON response"]
+```
+
+(The last three steps happen back in the service and the router.)
+
+**`_to_order` builds one row from three parts:**
+
+```python
+def _to_order(order_type, order, supply) -> OrderRead:      # type hints left out
+    return OrderRead(
+        **order.model_dump(),
+        order_type=order_type,
+        supply=SupplySummary.model_validate(supply),
+    )
+```
+
+```mermaid
+flowchart TD
+    A["SupplyDelivery object"] --> B["model_dump()"] --> C["Python dictionary"]
+    D["MedicalSupply object"] --> E["SupplySummary.model_validate()"] --> F["SupplySummary object"]
+    C --> H["OrderRead"]
+    F --> H
+    G["OrderType.INBOUND"] --> H
+```
+
+One function is enough for both tables. A consumption's dictionary has no `vendor_name`, so the default `None` stays, and the JSON shows `null`. The type can't be read from the row, because no column says "inbound". Only the caller knows which table the row came from.
+
+I counted the queries: **2**, for 4 orders and also for 20,000. But all 20,000 are loaded, converted and sent, so the list will need pages one day.
 
 **Why two tables and not one `movements` table with a type?**
 

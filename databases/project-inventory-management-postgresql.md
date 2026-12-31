@@ -3,7 +3,7 @@
 > **Source:** project, HealthCore "Inventory Management with ORM & Dual Database" (4Geeks Academy, Milestone 5, started December 2026).
 > **Stack:** PostgreSQL (hosted by Supabase), SQLModel, SQLAlchemy 2.1, Python.
 > **Only new knowledge:** concepts already in earlier notes are left out. Builds on: the *Securing the API* notes, which cover foreign keys, `UNIQUE`, `ON DELETE CASCADE`, writes without a transaction, UUIDs and using two databases; the *StackMeet* MongoDB notes, which cover indexes, atomic updates vs transactions and why a unique index beats "check, then insert"; and the *Storing Data in Light Databases* course notes, which cover seeders vs migrations.
-> The engine and `get_db` are written in `services/api/core/database.py`. The three tables are written in `services/api/inventory/inventory_models.py`. The queries are written in `inventory_repository.py`, and the stock calculation and every `commit()` in `inventory_service.py`. The query for the order list isn't written yet: its snippet follows the plan. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
+> The engine and `get_db` are written in `services/api/core/database.py`. The three tables are written in `services/api/inventory/inventory_models.py`. The queries are written in `inventory_repository.py`, and the stock calculation and every `commit()` in `inventory_service.py`. I ran them all in a small test version on PostgreSQL 16, with SQLModel 0.0.52 and temporary data. Every output shown comes from that test.
 
 ## Contents
 
@@ -17,34 +17,35 @@
 6. `add`, `flush`, `commit`, `refresh`: what happens at each step
 7. All or nothing: two inserts in one transaction, and what a failed one leaves behind
 8. `order_by`: without it, the order isn't promised
+9. `join`: which rows belong together
 
 **Columns, keys and rules**
 
-9. `None` in Python, `NULL` in the database: where does the id come from?
-10. `unique=True` and `index=True`: does `sku` need both?
-11. A foreign key is a reference that the database checks
-12. `created_at`: a time needs its time zone
-13. `CHECK`: the database refuses bad values too
-14. `create_all` only creates missing tables
+10. `None` in Python, `NULL` in the database: where does the id come from?
+11. `unique=True` and `index=True`: does `sku` need both?
+12. A foreign key is a reference that the database checks
+13. `created_at`: a time needs its time zone
+14. `CHECK`: the database refuses bad values too
+15. `create_all` only creates missing tables
 
 **Calculating stock**
 
-15. Calculate the stock, don't store it
-16. `GROUP BY`: one total per supply, with an optional filter
-17. Two traps with `SUM`: no rows, and joined rows
-18. The N+1 query problem
+16. Calculate the stock, don't store it
+17. `GROUP BY`: one total per supply, with an optional filter
+18. Two traps with `SUM`: no rows, and joined rows
+19. The N+1 query problem
 
 **Several users at once**
 
-19. Two people take the last units: a transaction isn't enough
-20. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
+20. Two people take the last units: a transaction isn't enough
+21. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
 
 **Connecting to a hosted database**
 
-21. What is Supabase, and who does what?
-22. The connection string, the driver and the pooler
-23. The engine connects late, and `pool_pre_ping` replaces dead connections
-24. Supabase's second door: the Data API
+22. What is Supabase, and who does what?
+23. The connection string, the driver and the pooler
+24. The engine connects late, and `pool_pre_ping` replaces dead connections
+25. Supabase's second door: the Data API
 
 ---
 
@@ -581,9 +582,82 @@ SQL promises no order without it. An update, an index or a parallel scan can cha
 
 ---
 
+### 9. `join`: which rows belong together
+
+An order stores only `supply_id`. To show the supply's name, the query needs both tables:
+
+```python
+# inventory_repository.py
+query = select(order_table, MedicalSupply).join(
+    MedicalSupply, order_table.supply_id == MedicalSupply.id
+)
+```
+
+`order_table` is a parameter. The service calls the function twice, once with `SupplyDelivery` and once with `SupplyConsumption`. For deliveries, the SQL ends with:
+
+```sql
+FROM supplydelivery JOIN medicalsupply ON supplydelivery.supply_id = medicalsupply.id
+```
+
+```mermaid
+flowchart LR
+    subgraph D["SupplyDelivery"]
+        direction TB
+        D1["quantity = 100"] ~~~ D2["id = 1"] ~~~ D3["supply_id = 1"]
+    end
+    subgraph M["MedicalSupply"]
+        direction TB
+        M1["id = 1"] ~~~ M2["name = Medical Gloves"] ~~~ M3["sku = GLV-001"]
+    end
+    D3 -->|Matches| M1
+```
+
+**Why is `MedicalSupply` written twice?** The two places answer different questions:
+
+| Part | Question |
+|---|---|
+| `select(order_table, MedicalSupply)` | **What** do I want back? |
+| `.join(MedicalSupply, ...)` | **How** is this table connected? |
+
+They really are independent. I tried it with 3 deliveries and 3 supplies:
+
+| Query | Result |
+|---|---|
+| Both, as in the project | 3 rows: each delivery with its supply |
+| `select(SupplyDelivery, MedicalSupply)`, no `join` | **9 rows**: every delivery with every supply |
+| `select(SupplyDelivery).join(MedicalSupply)` | 3 deliveries, without the supply |
+
+- **The second row is a cartesian product.** SQLAlchemy only gives a warning, so watch for it in the log.
+- **The third is useful too:** with `.where(MedicalSupply.name == "Gloves")`, it finds the deliveries of gloves without loading the supplies.
+
+**Can the condition be left out?** Yes: `.join(MedicalSupply)` gave the same rows, because SQLAlchemy finds the foreign key. Writing it is clearer, and necessary when there's no foreign key or more than one between the tables. **A wrong condition gives no error:** with `SupplyDelivery.id == MedicalSupply.id`, I also got 3 rows, but with the wrong supplies.
+
+**What comes back?** A list of rows with two objects each. The loop unpacks them:
+
+```python
+for delivery, supply in deliveries:
+    print(delivery.quantity, supply.name)
+```
+
+In TypeScript: `for (const [delivery, supply] of deliveries)`. A row isn't a delivery, so `row.quantity` fails with an `AttributeError`. Two orders of gloves share **one** `MedicalSupply` object in Python.
+
+**Inner or outer?** `.join()` is an `INNER JOIN`: rows without a partner are left out. Here nothing is lost, because the foreign key makes sure that every order has a supply. The other way round, it matters: from the supplies to their deliveries, a supply without a delivery disappears. `isouter=True` makes it a `LEFT OUTER JOIN` and keeps it, with `None` as the delivery.
+
+**A join changes nothing in the database.** It only combines rows for this one result.
+
+**Interview Q:** *Why do you need `join()`, if both tables are already in `select()`?*
+
+`select` says what I want back, and `join` says which rows belong together. Without the join condition, the database combines every row of one table with every row of the other.
+
+**Interview Q:** *Your query returns far too many rows, each order with every product. What's wrong?*
+
+The join condition is missing, so it's a cartesian product: 1,000 orders and 100 products give 100,000 rows. I add the `join` with the foreign key condition.
+
+---
+
 ## Columns, keys and rules
 
-### 9. `None` in Python, `NULL` in the database: where does the id come from?
+### 10. `None` in Python, `NULL` in the database: where does the id come from?
 
 ```python
 id: int | None = Field(default=None, primary_key=True)
@@ -647,7 +721,7 @@ Not necessarily. The counter also moves when an insert is cancelled or fails. Id
 
 ---
 
-### 10. `unique=True` and `index=True`: does `sku` need both?
+### 11. `unique=True` and `index=True`: does `sku` need both?
 
 ```python
 sku: str = Field(unique=True, index=True)
@@ -712,7 +786,7 @@ The SKU belongs to the business and can change. The `id` has no meaning, so it n
 
 ---
 
-### 11. A foreign key is a reference that the database checks
+### 12. A foreign key is a reference that the database checks
 
 A **foreign key** is a column that points to a primary key or a unique column of a table **in the same database**. PostgreSQL then guarantees that the row it points to exists. This guarantee is called **referential integrity**.
 
@@ -769,7 +843,7 @@ By default, PostgreSQL refuses. I can choose something else with `ON DELETE`: `C
 
 ---
 
-### 12. `created_at`: a time needs its time zone
+### 13. `created_at`: a time needs its time zone
 
 ```python
 created_at: datetime = Field(default_factory=_utc_now, sa_type=DateTime(timezone=True))
@@ -800,7 +874,7 @@ This matters here because the clinics are in two countries, the US and the UK.
 
 ---
 
-### 13. `CHECK`: the database refuses bad values too
+### 14. `CHECK`: the database refuses bad values too
 
 `quantity: int` also accepts −5. The table model doesn't validate, so I could save a delivery with quantity −5 for clinic 99, with **no error**. The API schema will stop this. But a seed script, a second app or someone in the Supabase dashboard doesn't go through the API.
 
@@ -839,7 +913,7 @@ The API isn't the only way to the data: there are scripts, other services and ma
 
 ---
 
-### 14. `create_all` only creates missing tables
+### 15. `create_all` only creates missing tables
 
 ```python
 SQLModel.metadata.create_all(engine)      # in main.py, when the app starts
@@ -882,7 +956,7 @@ In this project, a changed model in development means: delete the inventory tabl
 
 ## Calculating stock
 
-### 15. Calculate the stock, don't store it
+### 16. Calculate the stock, don't store it
 
 There is no `current_stock` column. The stock is **derived** from the history each time:
 
@@ -951,7 +1025,7 @@ I calculate it from deliveries and consumptions, so it can't disagree with the h
 
 ---
 
-### 16. `GROUP BY`: one total per supply, with an optional filter
+### 17. `GROUP BY`: one total per supply, with an optional filter
 
 **`SUM`** adds up rows. **`GROUP BY`** first sorts the rows into groups, so you get one sum **per group**:
 
@@ -1039,7 +1113,7 @@ The database sends one row per supply instead of every order. With a million ord
 
 ---
 
-### 17. Two traps with `SUM`: no rows, and joined rows
+### 18. Two traps with `SUM`: no rows, and joined rows
 
 **Trap 1: the sum of no rows is `NULL`, not 0.** A new supply has no deliveries:
 
@@ -1116,7 +1190,7 @@ Both joined tables have several rows per item, so every row of one is paired wit
 
 ---
 
-### 18. The N+1 query problem
+### 19. The N+1 query problem
 
 The order list must show each order **with its supply**. Suppose `SupplyDelivery` also has this attribute:
 
@@ -1193,7 +1267,7 @@ One query loads a list, and then one more query runs for each item. I load the r
 
 ## Several users at once
 
-### 19. Two people take the last units: a transaction isn't enough
+### 20. Two people take the last units: a transaction isn't enough
 
 10 units are left. Two people consume 10 at the same moment:
 
@@ -1262,7 +1336,7 @@ Pessimistic when conflicts are common and the work is short. Optimistic when con
 
 ---
 
-### 20. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
+### 21. `refresh(supply, with_for_update=True)`: what the lock stops, and when it ends
 
 ```python
 # inventory_repository.py
@@ -1322,7 +1396,7 @@ It stays until the transaction ends. So the session must be closed or rolled bac
 
 ## Connecting to a hosted database
 
-### 21. What is Supabase, and who does what?
+### 22. What is Supabase, and who does what?
 
 **Supabase** is a cloud platform built around PostgreSQL. It's a **Backend as a Service** (BaaS): it offers ready-made backend parts, so you don't have to build or host them.
 
@@ -1380,7 +1454,7 @@ Supabase runs the server and gives me a dashboard, so I can work on the API. The
 
 ---
 
-### 22. The connection string, the driver and the pooler
+### 23. The connection string, the driver and the pooler
 
 ```text
 postgresql+psycopg2://postgres.abcd:PASSWORD@aws-0-eu.pooler.supabase.com:6543/postgres
@@ -1436,7 +1510,7 @@ In session mode, a client keeps its connection until it disconnects. In transact
 
 ---
 
-### 23. The engine connects late, and `pool_pre_ping` replaces dead connections
+### 24. The engine connects late, and `pool_pre_ping` replaces dead connections
 
 ```python
 # One engine for the whole app. pool_pre_ping replaces connections that Supabase has closed.
@@ -1483,7 +1557,7 @@ Not necessarily. `create_engine` doesn't connect until the first query. In this 
 
 ---
 
-### 24. Supabase's second door: the Data API
+### 25. Supabase's second door: the Data API
 
 Supabase isn't only a database. It can also create a REST API for the tables, called the **Data API**. A table that is reachable there can be read and changed **without going through my FastAPI app**: no `get_current_user`, no stock check.
 
